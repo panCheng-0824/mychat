@@ -1,0 +1,52 @@
+# ==========================================
+# chat_server 应用配置
+# ==========================================
+
+# 服务端口
+server:
+  port: 8080
+
+# Spring 数据源与 Redis 配置
+spring:
+  datasource:
+    # SQLite 数据库文件路径
+    # 本地开发: ./data/chat_server.db（相对于项目根目录）
+    # Docker 部署: jdbc:sqlite:/data/chat_server.db（容器内挂载卷路径）
+    url: jdbc:sqlite:./data/chat_server.db
+    driver-class-name: org.sqlite.JDBC
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:pc0824tq}
+      database: ${REDIS_DATABASE:0}
+      timeout: 5s
+
+# ==========================================
+# 外部服务地址配置
+# ==========================================
+
+
+# chat_agent 主 Agent 引擎地址
+chat-agent:
+  # JSON-RPC 端点
+  base-url: ${CHAT_AGENT_URL:http://localhost:5001}
+  # 请求超时（毫秒）
+  read-timeout: 120000
+  connect-timeout: 5000
+
+# chat_bot_agent 外挂 Agent 地址（Memory 引擎）
+chat-bot-agent:
+  base-url: ${CHAT_BOT_AGENT_URL:http://localhost:5002}
+  read-timeout: 30000
+  connect-timeout: 5000
+
+# ==========================================
+# 日志配置
+# ==========================================
+logging:
+  level:
+    com.chatsystem: DEBUG
+    org.springframework.jdbc: DEBUG
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%X{traceId}] [%thread] %-5level %logger{36} - %msg%n"

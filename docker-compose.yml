@@ -1,0 +1,266 @@
+# ============================================================
+# 智能聊天群 · Docker Compose 编排
+# 启动方式：docker-compose --env-file .env up -d
+# 服务依赖链：Redis → Neo4j/Milvus → chat_bot_agent → chat_agent → chat_server
+# ============================================================
+
+version: "3.9"
+
+# ---------- 网络 ----------
+networks:
+  chat-network:
+    driver: bridge
+    name: chat-network
+
+# ---------- 数据卷 ----------
+volumes:
+  redis_data:
+    name: chat-redis-data
+  neo4j_data:
+  neo4j_logs:
+  etcd_data:
+  milvus_data:
+  minio_data:
+
+# ---------- 服务 ----------
+services:
+
+  # ========================================
+  # Redis 7 · 缓存与 Checkpoint 存储
+  # ========================================
+  redis:
+    image: redis:7-alpine
+    container_name: chat-redis
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:-pc0824tq}"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - chat-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-pc0824tq}", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  # ========================================
+  # Neo4j 5 · 图数据库（Memory Agent Platform — LightRAG 图谱存储）
+  # ========================================
+  neo4j:
+    image: neo4j:5-community
+    container_name: chat-neo4j
+    ports:
+      - "7474:7474"   # HTTP 浏览器接口
+      - "7687:7687"   # Bolt 协议
+    environment:
+      - NEO4J_AUTH=neo4j/${NEO4J_PASSWORD:-password}
+    volumes:
+      - neo4j_data:/data
+      - neo4j_logs:/logs
+    networks:
+      - chat-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:7474"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  # ========================================
+  # Milvus 依赖 1：etcd · 元数据协调
+  #
+  # 设计权衡说明：
+  #   Milvus standalone 模式需要 etcd（元数据协调）+ MinIO（对象存储）两个
+  #   辅助服务，使整体 Memory 存储栈增加了 3 个容器。如果本地开发环境资源
+  #   有限（如 4GB RAM 以下），可按以下步骤跳过 Milvus 向量搜索：
+  #     1. 注释掉 etcd / minio / milvus 三个服务
+  #     2. 在 chat_bot_agent 环境变量中设置 MILVUS_HOST="" 禁用向量连接
+  #     3. 系统将自动降级为 GrepRAG（关键词）+ Neo4j（图谱）双引擎检索
+  #   生产环境建议启用完整 Milvus 栈以获得语义向量搜索能力。
+  # ========================================
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.5
+    container_name: chat-etcd
+    environment:
+      - ETCD_AUTO_COMPACTION_MODE=revision
+      - ETCD_AUTO_COMPACTION_RETENTION=1000
+      - ETCD_QUOTA_BACKEND_BYTES=4294967296
+      - ETCD_SNAPSHOT_COUNT=50000
+    volumes:
+      - etcd_data:/etcd
+    command: etcd -advertise-client-urls=http://etcd:2379 -listen-client-urls http://0.0.0.0:2379 --data-dir /etcd
+    networks:
+      - chat-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "etcdctl", "endpoint", "health"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+
+  # ========================================
+  # Milvus 依赖 2：MinIO · 对象存储
+  # ========================================
+  minio:
+    image: minio/minio:RELEASE.2023-03-20T20-16-18Z
+    container_name: chat-minio
+    environment:
+      - MINIO_ACCESS_KEY=minioadmin
+      - MINIO_SECRET_KEY=minioadmin
+    volumes:
+      - minio_data:/minio_data
+    command: minio server /minio_data --console-address ":9001"
+    networks:
+      - chat-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+
+  # ========================================
+  # Milvus · 向量数据库（Memory Agent Platform — LightRAG 向量存储）
+  # 使用 standalone 模式（依赖 etcd + minio）
+  # ========================================
+  milvus:
+    image: milvusdb/milvus:v2.4.0
+    container_name: chat-milvus
+    command: ["milvus", "run", "standalone"]
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      - ETCD_ENDPOINTS=etcd:2379
+      - MINIO_ADDRESS=minio:9000
+    volumes:
+      - milvus_data:/var/lib/milvus
+    ports:
+      - "19530:19530"
+      - "9091:9091"
+    networks:
+      - chat-network
+    depends_on:
+      etcd:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+
+  # ========================================
+  # chat_bot_agent · 外挂 Agent 服务（MCP + A2A）
+  # Python 3.11 + FastAPI，端口 5002
+  # 依赖：Redis（缓存）+ Neo4j（图谱）+ Milvus（向量）
+  # ========================================
+  chat_bot_agent:
+    build:
+      context: ./chat_bot_agent
+      dockerfile: Dockerfile
+    container_name: chat-bot-agent
+    ports:
+      - "${CHAT_BOT_AGENT_PORT:-5002}:5002"
+    networks:
+      - chat-network
+    depends_on:
+      redis:
+        condition: service_healthy
+      neo4j:
+        condition: service_healthy
+      milvus:
+        condition: service_started
+    restart: unless-stopped
+    environment:
+      - LLM_API_KEY=${LLM_API_KEY}
+      - LLM_BASE_URL=${LLM_BASE_URL}
+      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-pc0824tq}
+      - REDIS_DATABASE=${REDIS_DATABASE:-0}
+      - NEO4J_URI=bolt://neo4j:7687
+      - NEO4J_USER=neo4j
+      - NEO4J_PASSWORD=${NEO4J_PASSWORD:-password}
+      - MILVUS_HOST=milvus
+      - MILVUS_PORT=19530
+      - CHAT_SERVER_URL=http://chat_server:8080
+
+  # ========================================
+  # chat_agent · 主 Agent 引擎（LangGraph）
+  # Python 3.11 + FastAPI，端口 5001
+  # 依赖：Redis（Checkpoint 存储）+ chat_bot_agent（MCP/A2A 调用）
+  # ========================================
+  chat_agent:
+    build:
+      context: ./chat_agent
+      dockerfile: Dockerfile
+    container_name: chat-agent
+    ports:
+      - "${CHAT_AGENT_PORT:-5001}:5001"
+    networks:
+      - chat-network
+    depends_on:
+      redis:
+        condition: service_healthy
+      chat_bot_agent:
+        condition: service_started
+    restart: unless-stopped
+    environment:
+      - LLM_API_KEY=${LLM_API_KEY}
+      - LLM_BASE_URL=${LLM_BASE_URL}
+      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-pc0824tq}
+      - REDIS_DATABASE=${REDIS_DATABASE:-0}
+      - BOT_AGENT_URL=http://${CHAT_BOT_AGENT_HOST:-chat_bot_agent}:${CHAT_BOT_AGENT_PORT:-5002}
+
+  # ========================================
+  # chat_server · 业务层（Spring Boot）
+  # Java 17，端口 8080
+  # 依赖：Redis + chat_agent（JSON-RPC 调用）
+  # ========================================
+  chat_server:
+    build:
+      context: ./chat_server
+      dockerfile: Dockerfile
+    container_name: chat-server
+    ports:
+      - "${CHAT_SERVER_PORT:-8080}:8080"
+    networks:
+      - chat-network
+    depends_on:
+      redis:
+        condition: service_healthy
+      chat_agent:
+        condition: service_started
+    restart: unless-stopped
+    environment:
+      - CHAT_AGENT_URL=http://${CHAT_AGENT_HOST:-chat_agent}:${CHAT_AGENT_PORT:-5001}
+      - SPRING_DATASOURCE_URL=jdbc:sqlite:/data/chat_server.db
+      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-pc0824tq}
+      - REDIS_DATABASE=${REDIS_DATABASE:-0}
+
+  # ========================================
+  # chat_web · 前端（Vue 3 + Nginx）
+  # 端口 3000，由 Nginx 提供静态文件
+  # ========================================
+  chat_web:
+    build:
+      context: ./chat_web
+      dockerfile: Dockerfile
+    container_name: chat-web
+    ports:
+      - "${CHAT_WEB_PORT:-3000}:80"
+    networks:
+      - chat-network
+    depends_on:
+      - chat_server
+    restart: unless-stopped

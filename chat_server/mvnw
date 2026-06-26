@@ -1,0 +1,31 @@
+#!/bin/sh
+# Maven Wrapper 启动脚本
+# 自动下载并使用指定版本的 Maven
+
+MVNW_VER=3.3.2
+BASE_DIR="$(cd "$(dirname "$0")/../.."; pwd)"
+MAVEN_USER_HOME="${MAVEN_USER_HOME:-$HOME/.m2}"
+PROPS="$BASE_DIR/.mvn/wrapper/maven-wrapper.properties"
+
+# 从 properties 文件读取配置
+distributionUrl=$(grep 'distributionUrl' "$PROPS" | cut -d'=' -f2-)
+wrapperUrl=$(grep 'wrapperUrl' "$PROPS" | cut -d'=' -f2-)
+
+MVN_DIR="$MAVEN_USER_HOME/wrapper/dists"
+WRAPPER_JAR="$BASE_DIR/.mvn/wrapper/maven-wrapper.jar"
+
+# 下载 wrapper jar（如果不存在）
+if [ ! -f "$WRAPPER_JAR" ]; then
+  echo "Downloading Maven Wrapper..."
+  if command -v curl > /dev/null 2>&1; then
+    curl -sL "$wrapperUrl" -o "$WRAPPER_JAR"
+  elif command -v wget > /dev/null 2>&1; then
+    wget -q "$wrapperUrl" -O "$WRAPPER_JAR"
+  fi
+fi
+
+# 通过 wrapper jar 下载并使用指定版本的 Maven
+exec java -classpath "$WRAPPER_JAR" \
+  -Dmaven.multiModuleProjectDirectory="$BASE_DIR" \
+  org.apache.maven.wrapper.MavenWrapperMain \
+  "$@"

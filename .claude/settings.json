@@ -1,0 +1,33 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npx vite *)",
+      "Bash(python -m py_compile src/config/silence_corpus.py src/graph/state.py src/graph/nodes.py src/graph/builder.py)",
+      "Bash(python -m py_compile src/config/silence_corpus.py src/config/__init__.py src/graph/state.py src/graph/nodes.py src/graph/builder.py)",
+      "Bash(npx tsc *)",
+      "Bash(python -c \"from src.config import SERVER_HOST, LLM_API_KEY, LLM_BASE_URL, REDIS_HOST, LOG_LEVEL, DEFAULT_SILENCE_PHRASES, get_silence_phrase; print\\('SERVER_HOST:', SERVER_HOST\\); print\\('所有导入成功'\\)\")",
+      "Bash(sqlite3 /Users/a1234/mychat/chat_server/data/chat_server.db \"SELECT * FROM summaries;\")",
+      "Bash(sqlite3 /Users/a1234/mychat/chat_server/data/chat_server.db \".schema summaries\")",
+      "Bash(sqlite3 /Users/a1234/mychat/chat_server/data/chat_server.db \"SELECT COUNT\\(*\\) FROM messages WHERE sender_type='AGENT';\")",
+      "Read(//usr/**)",
+      "Read(//opt/**)",
+      "Read(//Users/**)",
+      "Bash(/Users/a1234/.m2/wrapper/dists/apache-maven-3.9.14-bin/1cb7fhup6b5n3bed6kckbrnspv/apache-maven-3.9.14/bin/mvn compile *)",
+      "Bash(redis-cli ping *)",
+      "Bash(redis-cli -a pc0824tq LLEN \"chat:group:87e164dc-0218-452f-9b98-1b7b0db61551:messages\")",
+      "Bash(redis-cli -a pc0824tq LRANGE \"chat:group:87e164dc-0218-452f-9b98-1b7b0db61551:messages\" 0 -1)",
+      "Bash(python3 -c \"import py_compile; py_compile.compile\\('/Users/a1234/mychat/chat_agent/src/graph/nodes.py', doraise=True\\); print\\('OK'\\)\")",
+      "Bash(python -m py_compile src/graph/nodes.py)",
+      "Bash(python -m py_compile src/graph/state.py)",
+      "Bash(python -m py_compile src/server/routes.py)",
+      "Bash(npx vue-tsc *)",
+      "Bash(python -m py_compile src/agents/base.py)",
+      "Bash(python -m py_compile /Users/a1234/mychat/chat_agent/src/agents/base.py)",
+      "Bash(python -m py_compile /Users/a1234/mychat/chat_agent/src/graph/nodes.py)",
+      "Bash(python -c \"from src.graph.nodes import _extract_json; print\\('OK'\\)\")",
+      "Bash(python -m py_compile /Users/a1234/mychat/chat_agent/src/server/routes.py)",
+      "Bash(python -m py_compile /Users/a1234/mychat/chat_agent/src/guard/topic_guard.py)",
+      "Bash(python3 -c ' *)"
+    ]
+  }
+}

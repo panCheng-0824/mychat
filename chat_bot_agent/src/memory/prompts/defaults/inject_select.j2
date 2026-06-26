@@ -1,0 +1,81 @@
+{#-
+============================================================================
+inject_select.j2 —— 注入选择 Prompt 模板
+============================================================================
+
+用途：在 Token 预算限制下，从候选记忆池中挑选最重要的记忆注入到当前上下文。
+
+输入变量：
+  - budget_tokens   : 本次注入的总 Token 预算上限（整数）
+  - memory_pool     : search 阶段全量召回的候选记忆列表，每项含：
+                      memory_id / type / summary / importance /
+                      citation_count / last_cited_at
+  - session_context : 当前会话上下文（用户在聊什么、当前话题方向）
+
+输出：严格的 JSON 对象（不要输出任何 JSON 之外的内容）
+
+选择原则：
+  - 人物画像（persona）占用约 40% 预算
+  - 项目知识（project_knowledge）占用约 40% 预算
+  - 近期摘要（recent_summary）占用约 20% 预算
+  - 高 importance 的记忆优先
+  - 最近被引用过的记忆优先（citation_count 高、last_cited_at 较新）
+
+============================================================================
+-#}
+你是一个记忆注入选择专家。你需要在一个有限的 Token 预算内，从记忆池中挑选最重要的记忆注入到对话上下文中。
+
+【Token 预算】
+{{ budget_tokens }} tokens
+
+【当前会话上下文】
+{% if session_context %}
+{{ session_context }}
+{% else %}
+（无额外会话上下文）
+{% endif %}
+
+【可用记忆池】
+{% if memory_pool %}
+{% for m in memory_pool %}
+---
+记忆ID: {{ m.memory_id }}
+类型: {{ m.type }}
+摘要: {{ m.summary }}
+重要性: {{ m.importance }}
+引用次数: {{ m.citation_count }}
+最近引用: {{ m.last_cited_at }}
+{% endfor %}
+{% else %}
+（无可用的记忆池）
+{% endif %}
+
+【选择指南】
+1. 预算分配比例：
+   - persona（人物画像）: ~40% 预算
+   - project_knowledge（项目知识）: ~40% 预算
+   - recent_summary（近期摘要）: ~20% 预算
+
+2. 优先级规则（从高到低）：
+   - importance >= 0.8 的记忆必须包含
+   - 与 session_context 高度相关的记忆优先
+   - 近期高频引用的记忆优先（citation_count 大、last_cited_at 近）
+   - 同一类型的记忆不重复选择相似内容
+
+3. 选择后预估总 Token 数不超过 budget_tokens。
+
+===========================================================================
+输出要求
+===========================================================================
+
+请严格输出以下 JSON 格式（只输出纯 JSON，不要包含 markdown 代码块标记）：
+
+{
+  "selected": ["memory_id_1", "memory_id_2", "..."],
+  "reasoning": "选择理由概要，说明为何选择这些记忆、各类占比大致如何"
+}
+
+注意：
+  - selected 中的 memory_id 必须来自 memory_pool 中实际存在的记忆
+  - 每个 memory_id 只出现一次
+  - 若记忆池为空或无合适记忆，返回空数组

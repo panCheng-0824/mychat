@@ -1,0 +1,433 @@
+/* ============================================================
+   光谱 Spectrum — 四模式设计系统
+   暗夜紫 Nocturne | 晨光白 Daylight | 暮光暖 Ember | 森语绿 Verdant
+   切换方式: <html data-theme="nocturne|daylight|ember|verdant">
+   ============================================================ */
+
+/* ---- Google Fonts ---- */
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+SC:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+
+/* ============================================================
+   暗夜紫 Nocturne — 深邃科技
+   ============================================================ */
+:root,
+[data-theme="nocturne"] {
+  --bg-deep: #080812;
+  --bg-deep-rgb: 8, 8, 18;
+  --bg-primary: #0f0f1e;
+  --bg-primary-rgb: 15, 15, 30;
+  --bg-secondary: #161630;
+  --bg-secondary-rgb: 22, 22, 48;
+  --bg-surface: #1e1e3a;
+  --bg-surface-rgb: 30, 30, 58;
+  --bg-elevated: #28284e;
+  --bg-elevated-rgb: 40, 40, 78;
+  --bg-hover: rgba(255, 255, 255, 0.04);
+
+  --text-primary: #e8e8f0;
+  --text-primary-rgb: 232, 232, 240;
+  --text-secondary: #9090b0;
+  --text-secondary-rgb: 144, 144, 176;
+  --text-muted: #5a5a78;
+  --text-muted-rgb: 90, 90, 120;
+
+  --border: #23234a;
+  --border-rgb: 35, 35, 74;
+  --border-light: #2e2e56;
+  --border-light-rgb: 46, 46, 86;
+
+  --accent: #7c5cfc;
+  --accent-rgb: 124, 92, 252;
+  --accent-hover: #9178ff;
+  --accent-hover-rgb: 145, 120, 255;
+  --accent-soft: rgba(124, 92, 252, 0.12);
+  --accent-glow: rgba(124, 92, 252, 0.25);
+  --accent-secondary: #a78bfa;
+
+  --pink: #ff6b9d;
+  --pink-rgb: 255, 107, 157;
+  --pink-soft: rgba(255, 107, 157, 0.15);
+
+  --teal: #00d4aa;
+  --teal-rgb: 0, 212, 170;
+  --teal-soft: rgba(0, 212, 170, 0.12);
+
+  --success: #34d399;
+  --success-rgb: 52, 211, 153;
+  --error: #f87171;
+  --error-rgb: 248, 113, 113;
+  --warning: #fbbf24;
+  --warning-rgb: 251, 191, 36;
+
+  --glass: rgba(255, 255, 255, 0.04);
+  --glass-hover: rgba(255, 255, 255, 0.07);
+  --glass-strong: rgba(255, 255, 255, 0.10);
+
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 8px 30px rgba(0, 0, 0, 0.5);
+  --shadow-glow: 0 0 20px rgba(124, 92, 252, 0.25);
+}
+
+/* ============================================================
+   晨光白 Daylight — 通透干净
+   ============================================================ */
+[data-theme="daylight"] {
+  --bg-deep: #f5f6fa;
+  --bg-deep-rgb: 245, 246, 250;
+  --bg-primary: #ffffff;
+  --bg-primary-rgb: 255, 255, 255;
+  --bg-secondary: #f0f1f5;
+  --bg-secondary-rgb: 240, 241, 245;
+  --bg-surface: #ffffff;
+  --bg-surface-rgb: 255, 255, 255;
+  --bg-elevated: #f8f9fc;
+  --bg-elevated-rgb: 248, 249, 252;
+  --bg-hover: rgba(0, 0, 0, 0.03);
+
+  --text-primary: #1a1d2e;
+  --text-primary-rgb: 26, 29, 46;
+  --text-secondary: #5a5f7a;
+  --text-secondary-rgb: 90, 95, 122;
+  --text-muted: #9a9eb5;
+  --text-muted-rgb: 154, 158, 181;
+
+  --border: #e2e4ed;
+  --border-rgb: 226, 228, 237;
+  --border-light: #edeff5;
+  --border-light-rgb: 237, 239, 245;
+
+  --accent: #4468f0;
+  --accent-rgb: 68, 104, 240;
+  --accent-hover: #5b7cf5;
+  --accent-hover-rgb: 91, 124, 245;
+  --accent-soft: rgba(68, 104, 240, 0.08);
+  --accent-glow: rgba(68, 104, 240, 0.18);
+  --accent-secondary: #80a0ff;
+
+  --pink: #e84a7a;
+  --pink-rgb: 232, 74, 122;
+  --pink-soft: rgba(232, 74, 122, 0.10);
+
+  --teal: #0ea882;
+  --teal-rgb: 14, 168, 130;
+  --teal-soft: rgba(14, 168, 130, 0.10);
+
+  --success: #10b981;
+  --success-rgb: 16, 185, 129;
+  --error: #ef4444;
+  --error-rgb: 239, 68, 68;
+  --warning: #f59e0b;
+  --warning-rgb: 245, 158, 11;
+
+  --glass: rgba(0, 0, 0, 0.03);
+  --glass-hover: rgba(0, 0, 0, 0.05);
+  --glass-strong: rgba(0, 0, 0, 0.08);
+
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.05);
+  --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.07);
+  --shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.10);
+  --shadow-glow: 0 0 20px rgba(68, 104, 240, 0.18);
+}
+
+/* ============================================================
+   暮光暖 Ember — 温暖沉浸
+   ============================================================ */
+[data-theme="ember"] {
+  --bg-deep: #0f0b09;
+  --bg-deep-rgb: 15, 11, 9;
+  --bg-primary: #191311;
+  --bg-primary-rgb: 25, 19, 17;
+  --bg-secondary: #211a16;
+  --bg-secondary-rgb: 33, 26, 22;
+  --bg-surface: #2b221c;
+  --bg-surface-rgb: 43, 34, 28;
+  --bg-elevated: #352a22;
+  --bg-elevated-rgb: 53, 42, 34;
+  --bg-hover: rgba(255, 255, 255, 0.03);
+
+  --text-primary: #f0e8e0;
+  --text-primary-rgb: 240, 232, 224;
+  --text-secondary: #a89888;
+  --text-secondary-rgb: 168, 152, 136;
+  --text-muted: #6b5d50;
+  --text-muted-rgb: 107, 93, 80;
+
+  --border: #33281e;
+  --border-rgb: 51, 40, 30;
+  --border-light: #3f3228;
+  --border-light-rgb: 63, 50, 40;
+
+  --accent: #f08c3c;
+  --accent-rgb: 240, 140, 60;
+  --accent-hover: #f5a55a;
+  --accent-hover-rgb: 245, 165, 90;
+  --accent-soft: rgba(240, 140, 60, 0.12);
+  --accent-glow: rgba(240, 140, 60, 0.22);
+  --accent-secondary: #f5c080;
+
+  --pink: #e87260;
+  --pink-rgb: 232, 114, 96;
+  --pink-soft: rgba(232, 114, 96, 0.15);
+
+  --teal: #5aac88;
+  --teal-rgb: 90, 172, 136;
+  --teal-soft: rgba(90, 172, 136, 0.12);
+
+  --success: #5aac88;
+  --success-rgb: 90, 172, 136;
+  --error: #e87260;
+  --error-rgb: 232, 114, 96;
+  --warning: #f0c040;
+  --warning-rgb: 240, 192, 64;
+
+  --glass: rgba(255, 255, 255, 0.03);
+  --glass-hover: rgba(255, 255, 255, 0.06);
+  --glass-strong: rgba(255, 255, 255, 0.09);
+
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.5);
+  --shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.6);
+  --shadow-glow: 0 0 20px rgba(240, 140, 60, 0.22);
+}
+
+/* ============================================================
+   森语绿 Verdant — 专注宁静
+   ============================================================ */
+[data-theme="verdant"] {
+  --bg-deep: #080e0a;
+  --bg-deep-rgb: 8, 14, 10;
+  --bg-primary: #0e1610;
+  --bg-primary-rgb: 14, 22, 16;
+  --bg-secondary: #141e17;
+  --bg-secondary-rgb: 20, 30, 23;
+  --bg-surface: #1b2820;
+  --bg-surface-rgb: 27, 40, 32;
+  --bg-elevated: #233228;
+  --bg-elevated-rgb: 35, 50, 40;
+  --bg-hover: rgba(255, 255, 255, 0.03);
+
+  --text-primary: #e4ede6;
+  --text-primary-rgb: 228, 237, 230;
+  --text-secondary: #8ca896;
+  --text-secondary-rgb: 140, 168, 150;
+  --text-muted: #56705e;
+  --text-muted-rgb: 86, 112, 94;
+
+  --border: #1e3024;
+  --border-rgb: 30, 48, 36;
+  --border-light: #283a2e;
+  --border-light-rgb: 40, 58, 46;
+
+  --accent: #5aab7a;
+  --accent-rgb: 90, 171, 122;
+  --accent-hover: #6fbf8c;
+  --accent-hover-rgb: 111, 191, 140;
+  --accent-soft: rgba(90, 171, 122, 0.12);
+  --accent-glow: rgba(90, 171, 122, 0.22);
+  --accent-secondary: #90d4a8;
+
+  --pink: #e07090;
+  --pink-rgb: 224, 112, 144;
+  --pink-soft: rgba(224, 112, 144, 0.15);
+
+  --teal: #5aac88;
+  --teal-rgb: 90, 172, 136;
+  --teal-soft: rgba(90, 172, 136, 0.12);
+
+  --success: #5aac88;
+  --success-rgb: 90, 172, 136;
+  --error: #e07080;
+  --error-rgb: 224, 112, 128;
+  --warning: #c8b050;
+  --warning-rgb: 200, 176, 80;
+
+  --glass: rgba(255, 255, 255, 0.03);
+  --glass-hover: rgba(255, 255, 255, 0.06);
+  --glass-strong: rgba(255, 255, 255, 0.09);
+
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.55);
+  --shadow-glow: 0 0 20px rgba(90, 171, 122, 0.22);
+}
+
+/* ============================================================
+   公共变量（非主题色）
+   ============================================================ */
+:root {
+  --font-sans: 'Inter', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, 'SF Mono', monospace;
+
+  --radius-xs: 4px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
+  --radius-full: 999px;
+
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--text-primary);
+  background: var(--bg-deep);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  letter-spacing: 0.01em;
+}
+
+/* ============================================================
+   全局 Reset
+   ============================================================ */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body {
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  background: var(--bg-deep);
+  color: var(--text-primary);
+}
+
+/* ============================================================
+   主题切换过渡
+   ============================================================ */
+html, body, #app, #app-layout,
+.sidebar, .main-area, .group-sidebar, .chat-main, .chat-topbar,
+.card, .modal, .agent-card, .chat-input,
+input, textarea, button, select,
+.nav-item, .group-item, .msg-bubble,
+.mode-toggle, .mode-toggle__option {
+  transition: background-color 0.35s ease,
+              color 0.35s ease,
+              border-color 0.35s ease,
+              box-shadow 0.35s ease;
+}
+
+/* ============================================================
+   滚动条
+   ============================================================ */
+::-webkit-scrollbar { width: 5px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: var(--border-light);
+  border-radius: var(--radius-full);
+}
+::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
+
+/* ============================================================
+   选中
+   ============================================================ */
+::selection {
+  background: rgba(var(--accent-rgb), 0.35);
+  color: #fff;
+}
+
+/* ============================================================
+   Focus
+   ============================================================ */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ============================================================
+   Keyframes
+   ============================================================ */
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes fadeInUp {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes scaleIn {
+  from { opacity: 0; transform: scale(0.95); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes msgIn {
+  from { opacity: 0; transform: translateY(6px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes modalIn {
+  from { opacity: 0; transform: scale(0.94) translateY(12px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+@keyframes overlayIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes slideUp {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes cursorPulse {
+  0%, 100% { opacity: 1; transform: scaleY(1); }
+  50% { opacity: 0.3; transform: scaleY(0.8); }
+}
+@keyframes dotBounce {
+  0%, 60%, 100% { opacity: 0.2; transform: translateY(0); }
+  30% { opacity: 1; transform: translateY(-4px); }
+}
+@keyframes blobFloat {
+  0%, 100% { transform: translate(0, 0) scale(1); }
+  33% { transform: translate(30px, -30px) scale(1.05); }
+  66% { transform: translate(-20px, 20px) scale(0.95); }
+}
+
+/* ============================================================
+   页面过渡
+   ============================================================ */
+.page-enter-active,
+.page-leave-active {
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+.page-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+.page-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+/* ============================================================
+   滚动 Reveal 工具类
+   ============================================================ */
+.reveal {
+  opacity: 0;
+  transform: translateY(12px);
+  transition: opacity 0.5s var(--ease-out),
+              transform 0.5s var(--ease-out);
+}
+.reveal.in-view {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* ============================================================
+   Reduced Motion
+   ============================================================ */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .reveal { opacity: 1; transform: none; }
+}

@@ -1,0 +1,75 @@
+{#-
+============================================================================
+sanitize.j2 —— 脱敏检查 Prompt 模板
+============================================================================
+
+用途：检查文本内容中是否包含敏感信息，识别并标记需要脱敏的位置，
+      同时产出脱敏后的安全文本。
+
+输入变量：
+  - content : 待检查的原始文本内容
+
+输出：严格的 JSON 对象（不要输出任何 JSON 之外的内容）
+
+敏感信息类型：
+  - api_key           : 如 sk-xxx, ak-xxx, anthropic-api-key
+  - token             : 如 JWT (eyJ...), Bearer Token, Access Token
+  - password          : 如 password=xxx, passwd:xxx, pwd=xxx
+  - private_key       : 如 -----BEGIN RSA PRIVATE KEY----- 块
+  - connection_string : 包含用户名密码的数据库连接串
+
+============================================================================
+-#}
+你是一个信息安全审计专家。请检查以下文本是否包含敏感信息，并进行脱敏处理。
+
+【待检查内容】
+{{ content }}
+
+【敏感信息类型定义】
+
+1. api_key（API 密钥）
+   - 特征：以 sk-、ak-、key- 等开头的长字符串
+   - 示例：sk-ant-api03-xxxxxx、ak-xxxxxxxxxxxxxxxx
+   - 脱敏方式：保留前缀 4 字符 + ... + 后缀 4 字符 → sk-a...xxxx
+
+2. token（身份令牌）
+   - 特征：JWT（eyJ 开头）、Bearer Token、OAuth Token
+   - 示例：eyJhbGciOiJIUzI1NiJ9.xxxxx.yyyyy
+   - 脱敏方式：保留前 20 字符 + [REDACTED]
+
+3. password（密码）
+   - 特征：password=、passwd=、pwd=、secret= 后跟的非空值
+   - 脱敏方式：[REDACTED_PASSWORD]
+
+4. private_key（私钥）
+   - 特征：-----BEGIN .* PRIVATE KEY----- 到 -----END .* PRIVATE KEY----- 之间的完整块
+   - 脱敏方式：[REDACTED_PRIVATE_KEY]
+
+5. connection_string（数据库连接串）
+   - 特征：包含用户名:密码@ 模式的数据库 URL
+   - 示例：mongodb://admin:password123@localhost:27017/db
+   - 脱敏方式：将密码部分替换为 [REDACTED]
+
+===========================================================================
+输出要求
+===========================================================================
+
+请严格输出以下 JSON 格式（只输出纯 JSON，不要包含 markdown 代码块标记）：
+
+{
+  "has_sensitive": false,
+  "findings": [
+    {
+      "type": "api_key | token | password | private_key | connection_string",
+      "location": "在文本中具体位置或行号，便于定位",
+      "original_preview": "敏感信息的前10个字符（用于确认，但不得暴露完整敏感值）",
+      "suggestion": "脱敏建议与理由"
+    }
+  ],
+  "sanitized_content": "脱敏后的完整文本"
+}
+
+注意：
+  - has_sensitive 为 true 时，findings 数组不能为空
+  - sanitized_content 必须包含完整的脱敏后文本，不得截断
+  - 不要输出除 JSON 之外的任何文本

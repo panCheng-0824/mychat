@@ -1,0 +1,93 @@
+{#-
+============================================================================
+merge_judge.j2 —— 合并判断 Prompt 模板
+============================================================================
+
+用途：判断新内容（新摘要+新资产）与已有记忆的关系，输出 MERGE/EXPIRE/INSERT/SKIP 决策。
+
+输入变量：
+  - new_summary   : 新生成的摘要文本
+  - new_assets    : 新提取的数据资产（persona_changes + knowledge_changes + facts 的 JSON）
+  - candidates    : 候选已有记忆列表，每项含：
+                    memory_id / type / title / summary / importance
+
+输出：严格的 JSON 对象（不要输出任何 JSON 之外的内容）
+
+判断原则：
+  - 同一主题 / 同一实体的信息        → MERGE（补充或更新）
+  - 旧信息被新内容纠正或推翻          → EXPIRE（标记 superseded）
+  - 完全不同的全新独立信息            → INSERT（新增）
+  - 主题无关或重要性极低              → SKIP（忽略）
+
+============================================================================
+-#}
+你是一个记忆合并判断专家。请分析以下新内容与已有候选记忆之间的关系，并做出合并决策。
+
+【新内容】
+{% if new_summary %}
+新摘要：
+{{ new_summary }}
+{% endif %}
+
+{% if new_assets %}
+新提取的资产信息：
+{{ new_assets }}
+{% endif %}
+
+【候选已有记忆】
+{% if candidates %}
+{% for c in candidates %}
+---
+记忆ID: {{ c.memory_id }}
+类型: {{ c.type }}
+标题: {{ c.title }}
+摘要: {{ c.summary }}
+重要性: {{ c.importance }}
+{% endfor %}
+{% else %}
+（无候选记忆需要评估）
+{% endif %}
+
+【决策指南】
+对于每一条候选记忆，选择一个动作：
+
+- MERGE  : 新内容是对该记忆的补充、细化或更新 → 输出合并后的完整文本
+- EXPIRE : 该记忆已被新内容纠正或推翻 → 标记该记忆为 superseded
+- SKIP   : 该记忆与新内容无关
+
+此外，对于新内容中存在但所有候选记忆都未覆盖的独立信息，放入 new_memories：
+- INSERT : 全新的独立信息 → 指定类型和内容
+
+===========================================================================
+输出要求
+===========================================================================
+
+请严格输出以下 JSON 格式（只输出纯 JSON，不要包含 markdown 代码块标记）：
+
+{
+  "decisions": [
+    {
+      "memory_id": "mem_xxx",
+      "action": "MERGE",
+      "merged_content": "合并后的完整文本（仅 MERGE 时需要，其他动作可为空字符串）",
+      "reason": "一段简短的中文解释，说明为什么做此决策"
+    }
+  ],
+
+  "new_memories": [
+    {
+      "action": "INSERT",
+      "type": "persona | project_knowledge | fact",
+      "title": "新记忆标题",
+      "content": "新记忆完整内容",
+      "importance": 0.5,
+      "reason": "说明为什么这是独立的新信息"
+    }
+  ]
+}
+
+注意：
+  - decisions 数组只需包含需要操作的候选记忆（MERGE/EXPIRE/SKIP），
+    SKIP 的项仍需列出以表明已评估过
+  - new_memories 数组只放全新的 INSERT，不放与已有记忆相关的信息
+  - 若没有任何操作，返回空数组

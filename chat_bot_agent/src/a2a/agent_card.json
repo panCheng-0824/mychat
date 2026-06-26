@@ -1,0 +1,97 @@
+{
+  "name": "ChatBotAgent",
+  "description": "智能聊天群的外挂专家服务，提供网络搜索、数据分析、深度研究能力",
+  "version": "1.0.0",
+  "capabilities": {
+    "streaming": true,
+    "push_notifications": false
+  },
+  "skills": [
+    {
+      "id": "agentic_search",
+      "name": "Agentic Search",
+      "description": "多步搜索与综合分析：先搜索获取初步信息，再由 LLM 分析缺口后补充搜索，最终生成结构化综合报告（Markdown）+ 引用来源",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "topic": {
+            "type": "string",
+            "description": "搜索研究主题"
+          },
+          "depth": {
+            "type": "integer",
+            "description": "搜索深度（轮次），默认为 2",
+            "default": 2
+          }
+        },
+        "required": ["topic"]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "report": {
+            "type": "string",
+            "description": "Markdown 格式的综合研究报告"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "title": { "type": "string" },
+                "url": { "type": "string" },
+                "round": { "type": "integer" }
+              }
+            },
+            "description": "引用来源列表"
+          }
+        }
+      }
+    },
+    {
+      "id": "deep_research",
+      "name": "Deep Research",
+      "description": "深度课题研究：针对指定课题从多个维度进行系统性研究，生成完整的研究报告",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "topic": {
+            "type": "string",
+            "description": "研究课题主题"
+          },
+          "aspects": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "需要研究的多个方面/维度",
+            "default": []
+          }
+        },
+        "required": ["topic"]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "report": {
+            "type": "string",
+            "description": "Markdown 格式的深度研究报告"
+          },
+          "references": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "title": { "type": "string" },
+                "url": { "type": "string" }
+              }
+            },
+            "description": "参考文献列表"
+          }
+        }
+      }
+    }
+  ],
+  "endpoints": {
+    "tasks": "/a2a/tasks",
+    "agent_card": "/a2a/agent-card"
+  }
+}

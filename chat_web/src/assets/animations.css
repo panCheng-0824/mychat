@@ -1,0 +1,182 @@
+/* ============================================================
+   L3 沉浸体验 — 全局动效 CSS
+   光谱 Spectrum v2
+   ============================================================ */
+
+/* ---- 页面进入 ---- */
+@keyframes page-enter {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.page-enter { animation: page-enter 0.4s cubic-bezier(0.16, 1, 0.3, 1) both; }
+
+/* ---- 卡片 stagger 入场 ---- */
+.card-stagger { opacity: 0; transform: translateY(20px); }
+.card-stagger.visible {
+  animation: card-up 0.5s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+@keyframes card-up {
+  from { opacity: 0; transform: translateY(20px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* ---- 弹窗弹簧入场 ---- */
+@keyframes modal-spring {
+  from { opacity: 0; transform: scale(0.9) translateY(20px); }
+  60% { transform: scale(1.02) translateY(-2px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+@keyframes overlay-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.modal-overlay { animation: overlay-in 0.3s ease; }
+.modal { animation: modal-spring 0.5s cubic-bezier(0.34, 1.56, 0.64, 1); }
+
+/* 弹窗内容 stagger */
+.modal-item-in {
+  opacity: 0;
+  animation: modal-item-in 0.4s ease forwards;
+}
+@keyframes modal-item-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* ---- 消息气泡 ---- */
+@keyframes msg-spring {
+  from { opacity: 0; transform: translateY(12px) scale(0.95); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.msg-bubble {
+  animation: msg-spring 0.4s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+/* ---- AI 流式打字光标 ---- */
+.streaming-text::after {
+  content: '\258D';
+  display: inline-block;
+  animation: cursor-blink 0.7s step-end infinite;
+  color: var(--accent);
+  font-weight: 400;
+  margin-left: 1px;
+}
+@keyframes cursor-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+/* ---- AI 头像呼吸 ---- */
+@keyframes avatar-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(var(--accent-rgb), 0.4); }
+  50% { box-shadow: 0 0 0 6px rgba(var(--accent-rgb), 0); }
+}
+.avatar-streaming {
+  animation: avatar-pulse 1.5s ease-in-out infinite;
+}
+
+/* ---- 沉默消息淡入 ---- */
+@keyframes silence-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 0.5; transform: translateY(0); }
+}
+.silence-msg {
+  animation: silence-in 0.5s ease both;
+  opacity: 0.5; font-size: 12px; color: var(--text-muted);
+}
+
+/* ---- 骨架屏 shimmer ---- */
+@keyframes shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--bg-elevated) 25%,
+    var(--bg-surface) 50%,
+    var(--bg-elevated) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.5s ease-in-out infinite;
+  border-radius: var(--radius-sm);
+}
+
+/* ---- 验证抖动 ---- */
+@keyframes shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-4px); }
+  40% { transform: translateX(4px); }
+  60% { transform: translateX(-3px); }
+  80% { transform: translateX(3px); }
+}
+.shake { animation: shake 0.4s ease; }
+
+/* ---- SpotlightCard ---- */
+.spotlight-card {
+  position: relative; overflow: hidden;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  transition: border-color 0.3s ease, box-shadow 0.3s ease;
+}
+.spotlight-card::before {
+  content: '';
+  position: absolute; inset: 0; z-index: 1; pointer-events: none;
+  background: radial-gradient(
+    circle at var(--mx, 50%) var(--my, 50%),
+    rgba(var(--accent-rgb), 0.10) 0%,
+    transparent 50%
+  );
+  opacity: 0; transition: opacity 0.3s ease;
+}
+.spotlight-card:hover::before { opacity: 1; }
+.spotlight-card:hover {
+  border-color: var(--accent);
+  box-shadow: 0 4px 24px rgba(var(--accent-rgb), 0.10);
+}
+
+/* ---- TiltedCard ---- */
+.tilted-card {
+  transform-style: preserve-3d;
+  perspective: 1000px;
+  transition: box-shadow 0.3s ease;
+}
+.tilted-card:hover {
+  box-shadow: 0 8px 32px rgba(var(--accent-rgb), 0.12);
+}
+
+/* ---- 点击粒子 ---- */
+.click-spark-particle {
+  pointer-events: none; z-index: 9999;
+  transition: none;
+}
+
+/* ---- 群列表项 hover ---- */
+.group-item {
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+.group-item:hover { transform: translateX(4px); }
+
+/* ---- 主题切换过渡 ---- */
+html, body, #app,
+.card, .modal, .agent-card,
+input, textarea, button, select {
+  transition: background-color 0.4s ease,
+              color 0.4s ease,
+              border-color 0.4s ease,
+              box-shadow 0.4s ease;
+}
+
+/* ---- Reduced Motion ---- */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .reveal, .card-stagger, .msg-bubble {
+    opacity: 1 !important; transform: none !important;
+  }
+  html { scroll-behavior: auto !important; }
+}

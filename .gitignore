@@ -1,0 +1,53 @@
+# ============================================================
+# 智能聊天群 (mychat) · Git 忽略规则
+# ============================================================
+
+# ---------- 密钥 / 环境变量 ----------
+.env
+.env.local
+*.local
+!.env.example
+
+# ---------- 操作系统 ----------
+.DS_Store
+Thumbs.db
+
+# ---------- IDE ----------
+.idea/
+.vscode/
+*.iml
+
+# ---------- Node / 前端 (chat_web) ----------
+node_modules/
+dist/
+dist-ssr/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.vite/
+
+# ---------- Python (chat_agent / chat_bot_agent) ----------
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# ---------- Java / Maven (chat_server) ----------
+target/
+*.class
+
+# ---------- 数据库 / 运行时数据 ----------
+*.sqlite
+*.db
+chat_server/data/
+
+# ---------- 第三方 / 学习目录 ----------
+PythonProject/
