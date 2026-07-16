@@ -1,0 +1,82 @@
+# =============================================================================
+# chat_local_mac.yaml — Mac M2 本地配置
+# =============================================================================
+# ASR:  SenseVoiceSmall (CPU)
+# LLM:  OpenAI 兼容 API（你自己配 api_url / api_key）
+# TTS:  Edge TTS（免费，无需 API Key）
+# Avatar: LiteAvatar (CPU 模式，不启用 GPU)
+# =============================================================================
+
+default:
+  logger:
+    log_level: "INFO"
+  service:
+    host: "0.0.0.0"
+    port: 8282
+    cert_file: ""
+    cert_key: ""
+  chat_engine:
+    model_root: "models"
+    concurrent_limit: 1
+    handler_search_path:
+      - "src/handlers"
+    handler_configs:
+
+      # === WebRTC 入口 ===
+      RtcClient:
+        module: client/rtc_client/client_handler_rtc
+        connection_ttl: 900
+
+      # === 打断处理器 ===
+      InterruptHandler:
+        module: logic/interrupt/interrupt_handler
+
+      # === VAD 语音检测 ===
+      SileroVad:
+        module: vad/silerovad/vad_handler_silero
+        speaking_threshold: 0.3
+        start_delay: 1024
+        end_delay: 3000
+        buffer_look_back: 3000
+        speech_padding: 256
+        volume_threshold: -50
+
+      # === ASR 语音识别 (SenseVoiceSmall, CPU) ===
+      SenseVoice:
+        enabled: True
+        module: asr/sensevoice/asr_handler_sensevoice
+        model_name: "iic/SenseVoiceSmall"
+
+      # === TTS (Edge TTS, 免费) ===
+      Edge_TTS:
+        enabled: True
+        module: tts/edgetts/tts_handler_edgetts
+        voice: "zh-CN-XiaoxiaoNeural"
+
+      # === LLM (本地 API) ===gemma-4-26b-a4b-it-4bit
+      LLMOpenAICompatible:
+        enabled: True
+        module: llm/openai_compatible/llm_handler_openai_compatible
+        model_name: "Qwen3.5-9B-MLX-4bit"
+        enable_video_input: False
+        history_length: 20
+        system_prompt: "请你扮演一个 AI 助手，用简短的两三句对话来回答用户的问题，并在对话内容中加入合适的标点符号，不需要讨论标点符号相关的内容"
+        api_url: "http://127.0.0.1:8000/v1"
+        api_key: "pc0824tq"
+        timeout: 120.0  # 本地 26B 模型首 token 约 12s+，需留足余量
+
+      # === 外部注入 Handler（chat_agent HTTP 推送 TTS 音频，驱动口型）===
+      # mychat 私聊 LiteAvatar 必开；否则 /control/inject-audio 会 503（active_sessions=[]）
+      ExternalInjector:
+        enabled: True
+        module: external_injector/external_injector_handler
+        sample_rate: 24000
+
+      # === LiteAvatar 数字人 (CPU 模式) ===
+      LiteAvatar:
+        module: avatar/liteavatar/avatar_handler_liteavatar
+        avatar_name: 20250408/P1Rr_dybRx_5f4FvVWsSG1hQ
+        fps: 25
+        debug: false
+        enable_fast_mode: false
+        use_gpu: false   # Mac 用 CPU

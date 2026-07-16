@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="lights-off">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LiteAvatar Display</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000;
+      color: rgba(255, 255, 255, 0.85);
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    html:not(.lights-off), html:not(.lights-off) body {
+      background: #0a0b0e;
+    }
+    #stage {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #000;
+    }
+    html:not(.lights-off) #stage {
+      background: #0a0b0e;
+    }
+    #remote {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      background: #000;
+    }
+    #controls {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      z-index: 10;
+      display: flex;
+      gap: 8px;
+      transition: opacity 0.25s ease;
+    }
+    html.lights-off #controls {
+      opacity: 0.35;
+    }
+    html.lights-off #controls:hover,
+    html.lights-off #controls:focus-within {
+      opacity: 1;
+    }
+    /* 嵌入 FreeChatStage 时由父页开关灯，隐藏 iframe 内重复按钮 */
+    html.embedded #controls {
+      display: none !important;
+    }
+    #lightsBtn {
+      padding: 8px 16px;
+      border: 1px solid rgba(255, 255, 255, 0.45);
+      border-radius: 999px;
+      background: rgba(20, 20, 20, 0.85);
+      color: #fff;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      backdrop-filter: blur(8px);
+      box-shadow: 0 2px 12px rgba(0, 0, 0, 0.45);
+    }
+    #lightsBtn:hover {
+      background: rgba(50, 50, 50, 0.95);
+      border-color: rgba(255, 255, 255, 0.7);
+    }
+    #status {
+      position: absolute;
+      left: 12px;
+      bottom: 12px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      letter-spacing: 0.02em;
+      background: rgba(0, 0, 0, 0.45);
+      pointer-events: none;
+      transition: opacity 0.3s ease;
+      z-index: 10;
+    }
+    #status.hidden { opacity: 0; }
+    #status.error { color: #ff8a8a; }
+    html.lights-off #status:not(.error) { opacity: 0; }
+  </style>
+</head>
+<body class="lights-off">
+  <div id="stage">
+    <video id="remote" autoplay playsinline></video>
+    <div id="controls">
+      <button id="lightsBtn" type="button" title="切换纯黑展示">开灯</button>
+    </div>
+    <div id="status">连接中…</div>
+  </div>
+  <script>
+    (function () {
+      const video = document.getElementById('remote');
+      const statusEl = document.getElementById('status');
+      const lightsBtn = document.getElementById('lightsBtn');
+      const params = new URLSearchParams(location.search);
+      const embedded = params.get('embedded') === '1';
+      if (embedded) {
+        document.documentElement.classList.add('embedded');
+      }
+
+      /** 默认关灯：弱化 UI，突出数字人画面（不做绿幕抠图） */
+      let lightsOff = true;
+      let pc = null;
+      let localStream = null;
+
+      /** 口型侦测：宿主 arm 后用帧间差判断嘴是否开始动，然后通知 parent 开播 */
+      let lipWatchRaf = 0;
+      let lipWatchActive = false;
+      let lipPrev = null;
+      let lipHitCount = 0;
+      let lipSampleCanvas = null;
+      let lipSampleCtx = null;
+      const LIP_SAMPLE_W = 48;
+      const LIP_SAMPLE_H = 48;
+      /** 帧间平均像素差；口型动画通常明显高于 idle */
+      const LIP_FF_THRESHOLD = 3.6;
+      const LIP_HIT_NEED = 3;
+
+      function stopLipWatch() {
+        lipWatchActive = false;
+        lipPrev = null;
+        lipHitCount = 0;
+        if (lipWatchRaf) {
+          cancelAnimationFrame(lipWatchRaf);
+          lipWatchRaf = 0;
+        }
+      }
+
+      function ensureLipSample() {
+        if (!lipSampleCanvas) {
+          lipSampleCanvas = document.createElement('canvas');
+          lipSampleCanvas.width = LIP_SAMPLE_W;
+          lipSampleCanvas.height = LIP_SAMPLE_H;
+          lipSampleCtx = lipSampleCanvas.getContext('2d', { willReadFrequently: true });
+        }
+        return lipSampleCtx;
+      }
+
+      function sampleFrame() {
+        const ctx = ensureLipSample();
+        if (!ctx || video.readyState < 2 || !video.videoWidth) return null;
+        // 偏采样中下部（嘴部区域大致位置），减少头发/背景微动干扰
+        const vw = video.videoWidth;
+        const vh = video.videoHeight;
+        const sx = Math.floor(vw * 0.25);
+        const sy = Math.floor(vh * 0.35);
+        const sw = Math.floor(vw * 0.5);
+        const sh = Math.floor(vh * 0.45);
+        ctx.drawImage(video, sx, sy, sw, sh, 0, 0, LIP_SAMPLE_W, LIP_SAMPLE_H);
+        return ctx.getImageData(0, 0, LIP_SAMPLE_W, LIP_SAMPLE_H).data;
+      }
+
+      function meanAbsDiff(a, b) {
+        let sum = 0;
+        const n = a.length;
+        for (let i = 0; i < n; i += 16) {
+          sum += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]);
+        }
+        return sum / ((n / 16) * 3);
+      }
+
+      function notifyLipReady(reason) {
+        stopLipWatch();
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage({ type: 'liteavatar-lip-ready', reason: reason || 'motion' }, '*');
+        }
+        console.log('[display] lip-ready → parent', reason);
+      }
+
+      function startLipWatch() {
+        stopLipWatch();
+        lipWatchActive = true;
+        const tick = () => {
+          if (!lipWatchActive) return;
+          lipWatchRaf = requestAnimationFrame(tick);
+          const data = sampleFrame();
+          if (!data) return;
+          if (!lipPrev) {
+            lipPrev = data;
+            return;
+          }
+          const ff = meanAbsDiff(data, lipPrev);
+          lipPrev = data;
+          if (ff >= LIP_FF_THRESHOLD) {
+            lipHitCount += 1;
+            if (lipHitCount >= LIP_HIT_NEED) {
+              notifyLipReady('frame-frame:' + ff.toFixed(2));
+            }
+          } else {
+            lipHitCount = 0;
+          }
+        };
+        lipWatchRaf = requestAnimationFrame(tick);
+        console.log('[display] lip watch armed');
+      }
+
+      function applyLights(off) {
+        lightsOff = !!off;
+        document.documentElement.classList.toggle('lights-off', lightsOff);
+        document.body.classList.toggle('lights-off', lightsOff);
+        lightsBtn.textContent = lightsOff ? '开灯' : '关灯';
+        lightsBtn.title = lightsOff ? '显示界面元素' : '纯黑，弱化界面';
+      }
+
+      lightsBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        applyLights(!lightsOff);
+      });
+
+      function setStatus(text, isError) {
+        statusEl.textContent = text;
+        statusEl.classList.toggle('error', !!isError);
+        statusEl.classList.remove('hidden');
+      }
+
+      function hideStatusSoon() {
+        setTimeout(() => statusEl.classList.add('hidden'), 1200);
+      }
+
+      function createSimulatedVideoTrack() {
+        const canvas = document.createElement('canvas');
+        canvas.width = 2;
+        canvas.height = 2;
+        const ctx = canvas.getContext('2d');
+        function draw() {
+          if (!ctx) return;
+          ctx.fillStyle = '#000';
+          ctx.fillRect(0, 0, 2, 2);
+          requestAnimationFrame(draw);
+        }
+        draw();
+        return canvas.captureStream(5).getVideoTracks()[0];
+      }
+
+      function createSimulatedAudioTrack() {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        const audioContext = new AudioCtx();
+        const oscillator = audioContext.createOscillator();
+        oscillator.frequency.setValueAtTime(0, audioContext.currentTime);
+        const gainNode = audioContext.createGain();
+        gainNode.gain.setValueAtTime(0, audioContext.currentTime);
+        const destination = audioContext.createMediaStreamDestination();
+        oscillator.connect(gainNode);
+        gainNode.connect(destination);
+        oscillator.start();
+        const track = destination.stream.getAudioTracks()[0];
+        const originalStop = track.stop.bind(track);
+        track.stop = () => {
+          try { audioContext.close(); } catch (_) {}
+          originalStop();
+        };
+        return track;
+      }
+
+      async function webrtcOffer(body) {
+        const res = await fetch('/webrtc/offer', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        if (!res.ok) {
+          const text = await res.text().catch(() => '');
+          throw new Error(text || ('offer failed: ' + res.status));
+        }
+        return res.json();
+      }
+
+      async function loadRtcConfig() {
+        try {
+          const res = await fetch('/openavatarchat/initconfig');
+          if (!res.ok) return undefined;
+          const config = await res.json();
+          return config.rtc_configuration || undefined;
+        } catch (_) {
+          return undefined;
+        }
+      }
+
+      async function connect() {
+        setStatus('连接中…');
+        const rtcConfig = await loadRtcConfig();
+        pc = new RTCPeerConnection(rtcConfig);
+
+        localStream = new MediaStream([
+          createSimulatedAudioTrack(),
+          createSimulatedVideoTrack(),
+        ]);
+        localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
+
+        const dataChannel = pc.createDataChannel('text');
+        dataChannel.onopen = () => {
+          dataChannel.send('handshake');
+          dataChannel.send(JSON.stringify({ type: 'init' }));
+        };
+
+        pc.addEventListener('track', (evt) => {
+          if (video.srcObject !== evt.streams[0]) {
+            video.srcObject = evt.streams[0];
+            // 嵌入宿主页时静音 WebRTC：声音由浏览器主路径播，此处只保留画面/口型，避免叠音与卡顿
+            video.muted = embedded;
+            video.volume = embedded ? 0 : 1;
+            video.play().catch(() => {});
+          }
+        });
+
+        pc.addEventListener('connectionstatechange', () => {
+          const state = pc.connectionState;
+          if (state === 'connected') {
+            setStatus('已连接');
+            hideStatusSoon();
+          } else if (state === 'failed' || state === 'disconnected') {
+            setStatus('连接断开，重试中…', true);
+            cleanup();
+            setTimeout(connect, 1500);
+          }
+        });
+
+        const webrtcId = Math.random().toString(36).substring(2, 10);
+        pc.onicecandidate = ({ candidate }) => {
+          if (!candidate) return;
+          webrtcOffer({
+            candidate: candidate.toJSON(),
+            webrtc_id: webrtcId,
+            type: 'ice-candidate',
+          }).catch(() => {});
+        };
+
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        const answer = await webrtcOffer({
+          sdp: offer.sdp,
+          type: offer.type,
+          webrtc_id: webrtcId,
+        });
+        if (answer?.status === 'failed') {
+          throw new Error(answer.meta?.error || 'WebRTC offer rejected');
+        }
+        await pc.setRemoteDescription(answer);
+      }
+
+      function cleanup() {
+        stopLipWatch();
+        if (localStream) {
+          localStream.getTracks().forEach((t) => t.stop());
+          localStream = null;
+        }
+        if (pc) {
+          try { pc.close(); } catch (_) {}
+          pc = null;
+        }
+        video.srcObject = null;
+      }
+
+      window.addEventListener('beforeunload', cleanup);
+      window.addEventListener('message', (event) => {
+        const data = event.data;
+        if (!data || typeof data !== 'object') return;
+        if (data.type === 'liteavatar-arm-lip-watch') {
+          startLipWatch();
+          return;
+        }
+        if (data.type !== 'liteavatar-lights') return;
+        if (typeof data.off === 'boolean') {
+          applyLights(data.off);
+        } else if (typeof data.on === 'boolean') {
+          applyLights(!!data.on);
+        }
+      });
+
+      applyLights(true);
+      connect().catch((err) => {
+        console.error(err);
+        setStatus(err.message || '连接失败', true);
+      });
+    })();
+  </script>
+</body>
+</html>

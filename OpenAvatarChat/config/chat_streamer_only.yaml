@@ -1,0 +1,67 @@
+# =============================================================================
+# chat_streamer_only.yaml — 精简虚拟主播配置
+# =============================================================================
+# 只保留 Avatar 渲染层，禁用所有 ASR / LLM / TTS / VAD Handler。
+# 音频和文字由外部 chat_agent 通过 WebSocket 注入到 ExternalInjector Handler。
+# =============================================================================
+
+default:
+  logger:
+    log_level: "INFO"
+  service:
+    host: "0.0.0.0"
+    port: 8282
+    # 本地开发默认 HTTP，与 chat_server OAC_BASE_URL=http://localhost:8282 对齐
+    # 需要 HTTPS 时再填 ssl_certs/localhost.crt / localhost.key
+    cert_file: ""
+    cert_key: ""
+  chat_engine:
+    model_root: "models"
+    concurrent_limit: 2
+    handler_search_path:
+      - "src/handlers"
+    handler_configs:
+
+      # === WebRTC 通信入口（必需）===
+      RtcClient:
+        module: client/rtc_client/client_handler_rtc
+        connection_ttl: 900
+
+      # === 打断处理器（接收 INTERRUPT 信号）===
+      InterruptHandler:
+        module: logic/interrupt/interrupt_handler
+
+      # === 禁用 VAD（外部提供音频）===
+      SileroVad:
+        enabled: False
+        module: vad/silerovad/vad_handler_silero
+
+      # === 禁用 ASR（外部处理语音识别）===
+      SenseVoice:
+        enabled: False
+        module: asr/sensevoice/asr_handler_sensevoice
+
+      # === 禁用 TTS（chat_agent 负责 TTS）===
+      CosyVoice:
+        enabled: False
+        module: tts/bailian_tts/tts_handler_cosyvoice_bailian
+
+      # === 禁用 LLM（chat_agent 负责对话生成）===
+      LLMOpenAICompatible:
+        enabled: False
+        module: llm/openai_compatible/llm_handler_openai_compatible
+
+      # === 外部注入 Handler（chat_agent HTTP 推送 TTS 音频）===
+      ExternalInjector:
+        enabled: True
+        module: external_injector/external_injector_handler
+        sample_rate: 24000
+
+      # === LiteAvatar 数字人渲染（核心）===
+      LiteAvatar:
+        module: avatar/liteavatar/avatar_handler_liteavatar
+        avatar_name: 20250408/sample_data
+        fps: 25
+        debug: false
+        enable_fast_mode: false
+        use_gpu: false  # macOS 用 CPU 模式

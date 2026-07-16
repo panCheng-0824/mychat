@@ -54,9 +54,27 @@ target/
 *.db
 chat_server/data/
 
-# ---------- 第三方 / 外部大仓（勿纳入本仓库） ----------
-# OpenAvatarChat / virtual_streamer 体积极大（含模型与嵌套 .git），本地单独 clone / 启动
-OpenAvatarChat/
+# ---------- OpenAvatarChat（纳入源码与 Mac 配置；排除模型/环境/体积过大资源）----------
+OpenAvatarChat/.venv/
+OpenAvatarChat/venv/
+OpenAvatarChat/models/
+OpenAvatarChat/logs/
+OpenAvatarChat/src/logs/
+OpenAvatarChat/.lock/
+OpenAvatarChat/.idea/
+OpenAvatarChat/.pytest_cache/
+OpenAvatarChat/ssl_certs/localhost.crt
+OpenAvatarChat/ssl_certs/localhost.key
+OpenAvatarChat/dump_*.pcm
+OpenAvatarChat/resource/audio/
+OpenAvatarChat/resource/avatar/*
+!OpenAvatarChat/resource/avatar/put_avatar_here.txt
+# LiteAvatar 权重需本机 download_model 脚本拉取（单文件可达 800MB+）
+OpenAvatarChat/src/handlers/avatar/liteavatar/algo/liteavatar/weights/
+OpenAvatarChat/**/sample_output.mp4
+OpenAvatarChat/uv.lock
+
+# ---------- 其它本地目录 ----------
 virtual_streamer/
 PythonProject/
 *.pcm
