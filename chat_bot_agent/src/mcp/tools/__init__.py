@@ -12,6 +12,8 @@ MCP 工具注册表
   - memory_inject：会话启动时在 token 预算内自动注入历史记忆
   - memory_cite：Agent 显式告知采纳了某条记忆，更新引用计数
   - memory_status：查询当前会话/租户的记忆状态
+  - scrapling_fetch：抓取网页内容（HTTP / 动态 / 隐身模式）
+  - scrapling_select：按 CSS 选择器从网页提取结构化字段
 """
 
 # TOOLS 字典：注册所有工具的元数据
@@ -126,6 +128,105 @@ TOOLS: dict[str, dict] = {
                 "session_id": {"type": "string", "description": "会话标识（可选）", "default": ""},
             },
             "required": ["tenant_id"],
+        },
+    },
+    "scrapling_fetch": {
+        "name": "scrapling_fetch",
+        "description": (
+            "使用 Scrapling 抓取网页内容。支持 http（静态页）、dynamic（JS 渲染）、"
+            "stealthy（反检测/Cloudflare）三种模式。适合获取页面正文、文档、商品信息等。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "目标 URL，必须以 http:// 或 https:// 开头"},
+                "mode": {
+                    "type": "string",
+                    "enum": ["http", "dynamic", "stealthy"],
+                    "description": "抓取模式，默认 http",
+                    "default": "http",
+                },
+                "output": {
+                    "type": "string",
+                    "enum": ["text", "markdown", "html"],
+                    "description": "输出格式，默认 text",
+                    "default": "text",
+                },
+                "css_selector": {
+                    "type": "string",
+                    "description": "可选 CSS 选择器，仅提取匹配区域",
+                },
+                "headless": {"type": "boolean", "description": "浏览器模式是否 headless", "default": True},
+                "solve_cloudflare": {
+                    "type": "boolean",
+                    "description": "stealthy 模式是否尝试绕过 Cloudflare",
+                    "default": False,
+                },
+                "network_idle": {
+                    "type": "boolean",
+                    "description": "dynamic/stealthy 是否等待网络空闲",
+                    "default": True,
+                },
+                "timeout": {"type": "integer", "description": "超时秒数（5-120）", "default": 30},
+                "max_length": {"type": "integer", "description": "返回内容最大字符数", "default": 12000},
+                "cookies": {
+                    "description": "Cookie，支持 {\"name\":\"value\"} 或 [{\"name\":\"...\",\"value\":\"...\",\"domain\":\"...\"}]",
+                },
+                "storage_state": {
+                    "type": "object",
+                    "description": "Playwright storage_state（含 cookies 与 localStorage）",
+                },
+                "real_chrome": {
+                    "type": "boolean",
+                    "description": "使用本机 Chrome，免下载 Patchright 浏览器（macOS 默认 true）",
+                },
+            },
+            "required": ["url"],
+        },
+    },
+    "scrapling_select": {
+        "name": "scrapling_select",
+        "description": (
+            "使用 Scrapling 抓取网页并按 CSS 选择器提取结构化字段。"
+            "selectors 为字段名到 CSS 选择器的映射，如 {\"title\": \"h1::text\", \"price\": \".price::text\"}。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "目标 URL"},
+                "selectors": {
+                    "type": "object",
+                    "description": "字段名 -> CSS 选择器映射",
+                    "additionalProperties": {"type": "string"},
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": ["http", "dynamic", "stealthy"],
+                    "description": "抓取模式，默认 http",
+                    "default": "http",
+                },
+                "multiple": {
+                    "type": "boolean",
+                    "description": "每个选择器是否返回全部匹配项（getall）",
+                    "default": False,
+                },
+                "headless": {"type": "boolean", "default": True},
+                "solve_cloudflare": {"type": "boolean", "default": False},
+                "network_idle": {"type": "boolean", "default": True},
+                "timeout": {"type": "integer", "description": "超时秒数（5-120）", "default": 30},
+                "cookies": {
+                    "description": "Cookie，支持 {\"name\":\"value\"} 或 [{\"name\":\"...\",\"value\":\"...\",\"domain\":\"...\"}]",
+                },
+                "storage_state": {
+                    "type": "object",
+                    "description": "Playwright storage_state（含 cookies 与 localStorage）",
+                },
+                "real_chrome": {
+                    "type": "boolean",
+                    "description": "使用本机 Chrome，免下载 Patchright 浏览器",
+                },
+            },
+            "required": ["url", "selectors"],
         },
     },
 }

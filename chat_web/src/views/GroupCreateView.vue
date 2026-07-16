@@ -2,7 +2,7 @@
   群聊创建页 — 三步向导 + 实时预览
 -->
 <template>
-  <div class="group-create">
+  <div class="group-create page-shell">
     <!-- 页头 -->
     <header class="page-header">
       <div class="page-header__text">
@@ -422,6 +422,7 @@ function normalizeAgent(a: Record<string, unknown>): Agent {
     hobbies: parseTags(a.hobbies),
     personality: (a.personality as string) || '',
     charType: ((a.charType as string) || (a.char_type as string) || 'AI') as 'AI' | 'USER',
+    live2dModel: (a.live2dModel as string) || (a.live2d_model as string) || '',
   };
 }
 
@@ -436,7 +437,7 @@ function genderIcon(g: string): string {
 onMounted(async () => {
   loading.value = true;
   try {
-    const res = await client.get<ApiResponse<Agent[]>>('/agents', { params: { session_id: sessionId(), char_type: 'AI' } });
+    const res = await client.get<ApiResponse<Agent[]>>('/agents', { params: { char_type: 'AI' } });
     if (res.data.code === 200 && Array.isArray(res.data.data)) {
       agents.value = res.data.data.map(a => normalizeAgent(a as unknown as Record<string, unknown>));
     }
@@ -494,15 +495,6 @@ function prevStep() {
   if (step.value > 1) step.value--;
 }
 
-function sessionId(): string {
-  let id = localStorage.getItem('chat_session_id');
-  if (!id) {
-    id = crypto.randomUUID();
-    localStorage.setItem('chat_session_id', id);
-  }
-  return id;
-}
-
 async function handleCreate() {
   if (selected.value.size < 2) return;
   submitting.value = true;
@@ -511,12 +503,12 @@ async function handleCreate() {
     const res = await client.post<ApiResponse<Group>>('/groups', {
       name: form.name.trim(),
       topic: form.topic.trim(),
+      chat_type: 'group',
       scenario: form.scenario.trim(),
       max_parallel_responders: form.max_parallel_responders,
       history_message_limit: form.history_message_limit,
       member_ids: [...selected.value],
       host_agent_id: hostId.value,
-      session_id: sessionId(),
     });
     if (res.data.code === 200 && res.data.data) {
       store.setCurrentGroup(res.data.data.groupId);
@@ -537,34 +529,18 @@ async function handleCreate() {
 .group-create {
   display: flex;
   flex-direction: column;
-  height: 100%;
-  max-width: 960px;
-  margin: 0 auto;
-  padding: 28px 32px 0;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  padding: 0;
   overflow: hidden;
+  box-sizing: border-box;
   animation: fadeInUp 0.4s var(--ease-out) both;
 }
 
-/* ---- 页头 ---- */
+/* ---- 页头（保留返回按钮布局） ---- */
 .page-header {
-  display: flex;
   align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 24px;
-  flex-shrink: 0;
-}
-.page-header h1 {
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  color: var(--text-primary);
-}
-.page-header p {
-  color: var(--text-secondary);
-  font-size: 14px;
-  margin-top: 4px;
-  line-height: 1.6;
 }
 .page-header__back {
   flex-shrink: 0;

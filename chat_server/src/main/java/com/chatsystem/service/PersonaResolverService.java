@@ -29,9 +29,9 @@ public class PersonaResolverService {
      * 解析用户在群聊中的发言显示名
      * 优先级：本群激活人设 &gt; 默认用户人设 &gt; "用户"
      */
-    public String resolveSenderName(String groupId, String sessionId) {
-        if (groupId != null && sessionId != null) {
-            GroupPersona active = groupPersonaRepository.findActive(groupId, sessionId);
+    public String resolveSenderName(String groupId, String username) {
+        if (groupId != null && username != null) {
+            GroupPersona active = groupPersonaRepository.findActive(groupId, username);
             if (active != null && active.getAgentId() != null) {
                 String name = agentRepository.findById(active.getAgentId())
                         .map(this::displayName)
@@ -42,20 +42,20 @@ public class PersonaResolverService {
                 }
             }
         }
-        return agentRepository.findDefaultUserPersona(sessionId)
+        return agentRepository.findDefaultUserPersona(username)
                 .map(this::displayName)
                 .orElse("用户");
     }
 
     /** 获取当前生效的用户 Agent（私聊或无群上下文时使用默认人设） */
-    public Agent resolveActiveUserAgent(String groupId, String sessionId) {
-        if (groupId != null && sessionId != null) {
-            GroupPersona active = groupPersonaRepository.findActive(groupId, sessionId);
+    public Agent resolveActiveUserAgent(String groupId, String username) {
+        if (groupId != null && username != null) {
+            GroupPersona active = groupPersonaRepository.findActive(groupId, username);
             if (active != null && active.getAgentId() != null) {
                 return agentRepository.findById(active.getAgentId()).orElse(null);
             }
         }
-        return agentRepository.findDefaultUserPersona(sessionId).orElse(null);
+        return agentRepository.findDefaultUserPersona(username).orElse(null);
     }
 
     private String displayName(Agent agent) {

@@ -283,3 +283,38 @@ def build_graph(checkpointer: Optional[MemorySaver] = None) -> StateGraph:
         type(checkpointer).__name__,
     )
     return _compiled_graph
+
+
+# 私聊图单例
+_compiled_private_graph = None
+
+
+def build_private_graph(checkpointer: Optional[MemorySaver] = None) -> StateGraph:
+    """
+    私聊快路径图：entry → agent_response → END。
+
+    不走 router / agent_decision / topic_guard / reflect 多轮讨论，
+    避免一对一场景出现自问自答与多余 LLM 调用。
+    """
+    global _compiled_private_graph
+    if _compiled_private_graph is not None:
+        return _compiled_private_graph
+
+    if checkpointer is None:
+        checkpointer = MemorySaver()
+
+    from src.graph.nodes import private_entry_node
+
+    graph = StateGraph(GroupChatState)
+    graph.add_node("entry", private_entry_node)
+    graph.add_node("agent_response", agent_node)
+    graph.set_entry_point("entry")
+    graph.add_edge("entry", "agent_response")
+    graph.add_edge("agent_response", END)
+
+    _compiled_private_graph = graph.compile(checkpointer=checkpointer)
+    logger.info(
+        "私聊 LangGraph 构建完成：private_entry → agent_response → END, checkpointer=%s",
+        type(checkpointer).__name__,
+    )
+    return _compiled_private_graph

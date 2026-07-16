@@ -3,7 +3,7 @@
   光谱主题切换：暗夜紫 | 晨光白 | 暮光暖 | 森语绿
 -->
 <template>
-  <div class="mode-selector" role="radiogroup" aria-label="主题模式">
+  <div class="mode-selector" :class="{ 'mode-selector--compact': compact }" role="radiogroup" aria-label="主题模式">
     <button
       v-for="mode in modes"
       :key="mode.value"
@@ -26,6 +26,10 @@
 
 <script setup lang="ts">
 import { ref, watchEffect } from 'vue';
+
+defineProps<{
+  compact?: boolean;
+}>();
 
 type Theme = 'nocturne' | 'daylight' | 'ember' | 'verdant';
 
@@ -96,6 +100,19 @@ function setMode(mode: Theme) {
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.mode-selector--compact {
+  flex-direction: column;
+  gap: 5px;
+  padding: 0;
+  background: transparent;
+  border: none;
+}
+.mode-selector--compact .mode-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
 }
 
 /* 移动端调整 */

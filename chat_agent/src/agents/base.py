@@ -17,6 +17,14 @@ logger = logging.getLogger(__name__)
 ANTHROPIC_VERSION = "2023-06-01"
 
 
+def _llm_http_timeout() -> float:
+    try:
+        from src.config import LLM_HTTP_TIMEOUT
+        return float(LLM_HTTP_TIMEOUT)
+    except Exception:
+        return 300.0
+
+
 def resolve_anthropic_endpoint(base_url: str) -> str:
     """解析 Anthropic Messages API 完整 URL（与 Java ModelConnectivityService 一致）。"""
     url = base_url.rstrip("/")
@@ -39,7 +47,11 @@ class BaseAgent:
             logger.warning("未提供默认模型配置，系统级 LLM 调用将依赖角色绑定的模型")
             self._client = None
         else:
-            self._client = AsyncOpenAI(base_url=base_url, api_key=api_key)
+            self._client = AsyncOpenAI(
+                base_url=base_url,
+                api_key=api_key,
+                timeout=_llm_http_timeout(),
+            )
         logger.info("LLM 客户端初始化完成，base_url=%s，model=%s，provider=%s", base_url, model, self._provider)
 
     def _resolve_config(
@@ -95,7 +107,11 @@ class BaseAgent:
 
             client = self._client
             if model and base_url and api_key:
-                client = AsyncOpenAI(base_url=resolved_base_url, api_key=resolved_api_key)
+                client = AsyncOpenAI(
+                    base_url=resolved_base_url,
+                    api_key=resolved_api_key,
+                    timeout=_llm_http_timeout(),
+                )
                 logger.debug(
                     "使用 OpenAI 兼容模型: model=%s, base_url=%s",
                     model_name,
@@ -183,7 +199,11 @@ class BaseAgent:
 
             client = self._client
             if model and base_url and api_key:
-                client = AsyncOpenAI(base_url=resolved_base_url, api_key=resolved_api_key)
+                client = AsyncOpenAI(
+                    base_url=resolved_base_url,
+                    api_key=resolved_api_key,
+                    timeout=_llm_http_timeout(),
+                )
             elif client is None:
                 raise RuntimeError(
                     "LLM_API_KEY 未设置且未提供角色绑定模型配置，无法创建 LLM 客户端"
@@ -283,7 +303,7 @@ class BaseAgent:
             "Content-Type": "application/json",
         }
 
-        async with httpx.AsyncClient(timeout=120.0, proxy=None) as client:
+        async with httpx.AsyncClient(timeout=_llm_http_timeout(), proxy=None) as client:
             async with client.stream("POST", endpoint, headers=headers, json=body) as resp:
                 if resp.status_code >= 400:
                     body_text = await resp.aread()
@@ -376,7 +396,7 @@ class BaseAgent:
             "Content-Type": "application/json",
         }
 
-        async with httpx.AsyncClient(timeout=120.0, proxy=None) as client:
+        async with httpx.AsyncClient(timeout=_llm_http_timeout(), proxy=None) as client:
             resp = await client.post(endpoint, headers=headers, json=body)
             if resp.status_code >= 400:
                 logger.error(

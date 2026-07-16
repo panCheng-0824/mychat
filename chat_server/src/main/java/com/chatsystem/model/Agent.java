@@ -41,8 +41,29 @@ public class Agent {
     /** 角色类型：AI / USER */
     private String charType;
 
-    /** 绑定的模型配置 ID（可为空，空则使用全局默认） */
+    /** 绑定的 text 模型配置 ID（可为空，空则使用全局默认） */
     private Long modelConfigId;
+
+    /** 绑定的 ASR 模型配置 ID（可为空） */
+    private Long asrModelConfigId;
+
+    /** 绑定的 TTS 模型配置 ID（可为空） */
+    private Long ttsModelConfigId;
+
+    /** 角色使用的 TTS Speaker（与 tts 模型配置的选项对应） */
+    private String ttsSpeaker = "";
+
+    /** Live2D 数字人模型名（Cubism 资源目录，如 Haru） */
+    private String live2dModel;
+
+    /** 自由对话数字人引擎：live2d / liteavatar */
+    private String avatarEngine = "live2d";
+
+    /** 绑定的数字人角色卡 ID（digital_humans.id，liteavatar 时使用） */
+    private String digitalHumanId = "";
+
+    /** 绑定数字人的 LiteAvatar 资源路径（查询时 JOIN digital_humans.avatar_name） */
+    private String liteavatarName = "";
 
     /** 是否为默认用户人设（仅 USER 类型：1=默认） */
     private Integer isDefault;

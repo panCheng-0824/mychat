@@ -14,6 +14,10 @@ spring:
     # Docker 部署: jdbc:sqlite:/data/chat_server.db（容器内挂载卷路径）
     url: jdbc:sqlite:./data/chat_server.db
     driver-class-name: org.sqlite.JDBC
+  servlet:
+    multipart:
+      max-file-size: 2MB
+      max-request-size: 2MB
   data:
     redis:
       host: ${REDIS_HOST:localhost}
@@ -31,15 +35,41 @@ spring:
 chat-agent:
   # JSON-RPC 端点
   base-url: ${CHAT_AGENT_URL:http://localhost:5001}
-  # 请求超时（毫秒）
-  read-timeout: 120000
+  # 请求超时（毫秒）—— 长回复 + 分段 TTS / 本地大模型需更长
+  read-timeout: ${CHAT_AGENT_READ_TIMEOUT:300000}
   connect-timeout: 5000
 
-# chat_bot_agent 外挂 Agent 地址（Memory 引擎）
+# chat_bot_agent 外挂 Agent 地址（Memory 引擎 + Scrapling 抓取）
 chat-bot-agent:
   base-url: ${CHAT_BOT_AGENT_URL:http://localhost:5002}
-  read-timeout: 30000
+  read-timeout: ${CHAT_BOT_AGENT_READ_TIMEOUT:60000}
   connect-timeout: 5000
+  # Scrapling 动态/隐身抓取可能较慢，单独配置更长超时
+  scrapling-read-timeout: ${SCRAPLING_READ_TIMEOUT:120000}
+
+# MinIO 对象存储（角色头像等业务文件，与 Milvus 共用实例、独立 bucket）
+minio:
+  enabled: ${MINIO_ENABLED:true}
+  endpoint: ${MINIO_ENDPOINT:http://localhost:9000}
+  public-url: ${MINIO_PUBLIC_URL:http://localhost:9000}
+  access-key: ${MINIO_ACCESS_KEY:root}
+  secret-key: ${MINIO_SECRET_KEY:pc0824tq}
+  bucket: ${MINIO_BUCKET:mychat-files}
+  avatar-prefix: avatars/
+
+# 数字人 LiteAvatar 资源目录 + OpenAvatarChat 控制面
+digital-human:
+  resource-base-path: ${DIGITAL_HUMAN_RESOURCE_PATH:../virtual_streamer/OpenAvatarChat/resource/avatar/liteavatar}
+  # 本地无证书时用 http；OAC 启用 ssl_certs 时改为 https://localhost:8282
+  oac-base-url: ${OAC_BASE_URL:http://localhost:8282}
+  oac-verify-ssl: ${OAC_VERIFY_SSL:false}
+  oac-connect-timeout-ms: 5000
+  oac-read-timeout-ms: ${OAC_READ_TIMEOUT_MS:60000}
+  oac-health-timeout-ms: 5000
+
+# 聊天增强：chat_agent → chat_server 内部回调令牌（空=开发模式不校验）
+enhance:
+  internal-token: ${INTERNAL_SERVICE_TOKEN:}
 
 # ==========================================
 # 日志配置

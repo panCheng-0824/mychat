@@ -49,10 +49,14 @@ public class RedisService {
     private static final String PRIVATE_CHAT_KEY = "chat:private:%s:%s:messages";
     private static final String STREAM_CHUNKS_KEY = "stream:%s:chunks";
     private static final String STREAM_STATUS_KEY = "stream:%s:status";
+    /** ChatRun 元数据：一条用户消息对应一次 Agent 执行，key 用 run_id */
+    private static final String CHAT_RUN_KEY = "chat:run:%s";
     private static final String SESSION_KEY = "session:%s";
 
     /** 群档案 TTL：24 小时 */
     private static final Duration GROUP_PROFILE_TTL = Duration.ofHours(24);
+    /** ChatRun 元数据 TTL：与流式缓冲区对齐，便于断线恢复 */
+    private static final Duration CHAT_RUN_TTL = Duration.ofMinutes(30);
 
     private final RedisTemplate<String, Object> redisTemplate;
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -211,6 +215,20 @@ public class RedisService {
     }
 
     /**
+     * 获取流式 chunk 总数（1-based 下一条序号 = count + 1）
+     */
+    public long getStreamChunkCount(String messageId) {
+        String key = STREAM_CHUNKS_KEY.formatted(messageId);
+        try {
+            Long size = redisTemplate.opsForList().size(key);
+            return size != null ? size : 0L;
+        } catch (Exception e) {
+            log.error("Redis 流式 chunk 计数失败: messageId={}, error={}", messageId, e.getMessage());
+            return 0L;
+        }
+    }
+
+    /**
      * 获取流式状态
      */
     public String getStreamStatus(String messageId) {
@@ -221,6 +239,60 @@ public class RedisService {
         } catch (Exception e) {
             log.error("Redis 流式状态查询失败: messageId={}, error={}", messageId, e.getMessage());
             return null;
+        }
+    }
+
+    // ================================================================
+    // ChatRun 元数据（run_id 幂等 / 恢复）
+    // ================================================================
+
+    /**
+     * 保存一次聊天执行元数据。
+     * run_id 与 stream message_id 对齐：SSE 重连只恢复已有 run，不重新触发 Agent。
+     */
+    public void saveChatRun(String runId, Map<String, String> meta) {
+        String key = CHAT_RUN_KEY.formatted(runId);
+        try {
+            Map<String, Object> objMeta = new HashMap<>(meta);
+            redisTemplate.opsForHash().putAll(key, objMeta);
+            redisTemplate.expire(key, CHAT_RUN_TTL);
+            log.info("Redis ChatRun 已保存: run_id={}, keys={}", runId, meta.keySet());
+        } catch (Exception e) {
+            log.error("Redis ChatRun 保存失败: run_id={}, error={}", runId, e.getMessage());
+        }
+    }
+
+    /**
+     * 读取 ChatRun 元数据；不存在返回空 Map（调用方做兜底）。
+     */
+    public Map<String, String> getChatRun(String runId) {
+        String key = CHAT_RUN_KEY.formatted(runId);
+        try {
+            Map<Object, Object> raw = redisTemplate.opsForHash().entries(key);
+            if (raw == null || raw.isEmpty()) {
+                return Map.of();
+            }
+            Map<String, String> result = new HashMap<>();
+            raw.forEach((k, v) -> {
+                if (k != null && v != null) {
+                    result.put(k.toString(), v.toString());
+                }
+            });
+            return result;
+        } catch (Exception e) {
+            log.error("Redis ChatRun 读取失败: run_id={}, error={}", runId, e.getMessage());
+            return Map.of();
+        }
+    }
+
+    public void updateChatRunField(String runId, String field, String value) {
+        String key = CHAT_RUN_KEY.formatted(runId);
+        try {
+            redisTemplate.opsForHash().put(key, field, value);
+            redisTemplate.expire(key, CHAT_RUN_TTL);
+        } catch (Exception e) {
+            log.error("Redis ChatRun 字段更新失败: run_id={}, field={}, error={}",
+                    runId, field, e.getMessage());
         }
     }
 

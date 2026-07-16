@@ -113,7 +113,7 @@ async function handleRegister() {
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
   text-align: center;
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--shadow-float), var(--highlight-top);
   opacity: 0;
   transform: translateY(20px);
   transition: opacity 0.6s var(--ease-out), transform 0.6s var(--ease-out);
@@ -132,11 +132,12 @@ async function handleRegister() {
   box-shadow: 0 0 24px var(--accent-glow);
 }
 .auth-card__title {
-  font-size: 24px; font-weight: 800;
+  font-size: var(--fs-3xl); font-weight: var(--fw-black);
   color: var(--text-primary);
-  margin-bottom: 6px;
-  letter-spacing: 0.02em;
-  display: flex; justify-content: center; gap: 2px;
+  margin-bottom: 8px;
+  letter-spacing: var(--tracking-tight);
+  line-height: var(--leading-tight);
+  display: flex; justify-content: center; gap: 1px;
 }
 .auth-card__char {
   display: inline-block;

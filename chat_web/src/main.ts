@@ -11,6 +11,8 @@ import router from './router';
 import App from './App.vue';
 import './style.css';
 import './assets/animations.css';
+import './assets/app-shell.css';
+import './assets/card-grid.css';
 
 // GSAP 插件注册
 gsap.registerPlugin(ScrollTrigger);

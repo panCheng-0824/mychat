@@ -13,15 +13,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 模型配置 REST API
- *
- * <ul>
- *   <li>POST   /api/model-configs        —— 创建</li>
- *   <li>GET    /api/model-configs        —— 列表</li>
- *   <li>PUT    /api/model-configs/{id}   —— 更新</li>
- *   <li>DELETE /api/model-configs/{id}   —— 删除</li>
- *   <li>POST   /api/model-configs/test   —— 连通性测试</li>
- * </ul>
+ * 模型配置 REST API（全局共享）
  */
 @RestController
 @RequestMapping("/api/model-configs")
@@ -43,9 +35,13 @@ public class ModelConfigController {
 
     @GetMapping
     public ApiResponse<List<ModelConfigView>> list(
-            @RequestParam(value = "session_id", required = false) String sessionId) {
-        log.info("GET /api/model-configs - session_id={}", sessionId);
-        return ApiResponse.success(modelConfigService.listAll(sessionId));
+            @RequestParam(value = "model_type", required = false) String modelType) {
+        if (modelType != null && !modelType.isBlank()) {
+            log.info("GET /api/model-configs - 按类型筛选: {}", modelType);
+            return ApiResponse.success(modelConfigService.listByModelType(modelType.trim()));
+        }
+        log.info("GET /api/model-configs - 全局列表");
+        return ApiResponse.success(modelConfigService.listAll());
     }
 
     @PutMapping("/{id}")
@@ -69,40 +65,35 @@ public class ModelConfigController {
         return ApiResponse.success("默认模型设置成功", null);
     }
 
-    /**
-     * 连通性测试
-     *
-     * <p>请求体可传 id（测试已保存配置）或完整参数（保存前测试）：
-     * <pre>
-     * { "id": 1 }
-     * 或
-     * { "provider": "openai", "model": "gpt-4o", "base_url": "https://...", "api_key": "sk-..." }
-     * </pre>
-     */
     @PostMapping("/test")
     public ApiResponse<ModelTestResult> test(@RequestBody Map<String, Object> body) {
-        log.info("POST /api/model-configs/test - 连通性测试, id={}", body.get("id"));
+        log.info("POST /api/model-configs/test - 可用性测试, id={}", body.get("id"));
         Long id = parseLong(body.get("id"));
         ModelTestResult result = modelConfigService.testConnection(
                 id,
                 getString(body, "provider"),
                 getString(body, "model"),
                 getString(body, "base_url"),
-                getString(body, "api_key")
+                getString(body, "api_key"),
+                getString(body, "model_type"),
+                getString(body, "test_input"),
+                getString(body, "voice"),
+                getString(body, "audio_base64")
         );
-        String msg = result.isSuccess() ? "连通性测试通过" : "连通性测试失败";
+        String msg = result.isSuccess() ? "可用性测试通过" : "可用性测试失败";
         return ApiResponse.success(msg, result);
     }
 
     private ModelConfig mapToConfig(Map<String, Object> body) {
         ModelConfig c = new ModelConfig();
-        c.setSessionId(getString(body, "session_id"));
         c.setName(getString(body, "name"));
         c.setProvider(getString(body, "provider"));
         c.setModel(getString(body, "model"));
         c.setBaseUrl(getString(body, "base_url"));
         c.setApiKey(getString(body, "api_key"));
         c.setModelType(getString(body, "model_type") != null ? getString(body, "model_type") : "text");
+        c.setTtsSpeakerOptions(getString(body, "tts_speaker_options"));
+        c.setTtsSpeaker(getString(body, "tts_speaker"));
         return c;
     }
 

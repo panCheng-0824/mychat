@@ -135,7 +135,12 @@ function insertMention(agentName: string) {
 
 function focus() { nextTick(() => textareaRef.value?.focus()); }
 
-defineExpose({ insertMention, focus });
+function setText(text: string) {
+  inputText.value = text;
+  nextTick(() => textareaRef.value?.focus());
+}
+
+defineExpose({ insertMention, focus, setText });
 </script>
 
 <style scoped>

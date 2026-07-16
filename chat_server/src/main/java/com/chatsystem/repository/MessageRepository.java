@@ -5,10 +5,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.stereotype.Repository;
 
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.List;
 
 /**
@@ -56,6 +60,11 @@ public class MessageRepository {
             msg.setContent(rs.getString("content"));
             msg.setMentionTarget(rs.getString("mention_target"));
             msg.setRound(rs.getInt("round"));
+            try {
+                msg.setChatMessageId(rs.getString("chat_message_id"));
+            } catch (SQLException ignored) {
+                msg.setChatMessageId("");
+            }
             msg.setCreatedAt(rs.getString("created_at"));
             return msg;
         }
@@ -70,25 +79,36 @@ public class MessageRepository {
      * @param message 待插入的消息对象（id 字段会被自动填充）
      * @return 受影响的行数（正常为 1）
      */
+    /**
+     * 插入一条消息记录，并通过 GeneratedKeyHolder 回填自增 id。
+     * 前端乐观消息需要用该 id 替换临时 Date.now()，否则刷新/删除会对不齐。
+     */
     public int insert(Message message) {
         String sql = """
             INSERT INTO messages (session_id, group_id, sender_type, sender_name,
                                   content, mention_target, round, chat_message_id, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
-        int rows = jdbcTemplate.update(sql,
-                message.getSessionId(),
-                message.getGroupId(),
-                message.getSenderType(),
-                message.getSenderName(),
-                message.getContent(),
-                message.getMentionTarget(),
-                message.getRound(),
-                message.getChatMessageId() != null ? message.getChatMessageId() : "",
-                message.getCreatedAt()
-        );
-        log.debug("消息写入成功: chat_message_id={}, group_id={}, sender={}, round={}, rows={}",
-                message.getChatMessageId(), message.getGroupId(), message.getSenderName(), message.getRound(), rows);
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        int rows = jdbcTemplate.update(connection -> {
+            PreparedStatement ps = connection.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS);
+            ps.setString(1, message.getSessionId());
+            ps.setString(2, message.getGroupId());
+            ps.setString(3, message.getSenderType());
+            ps.setString(4, message.getSenderName());
+            ps.setString(5, message.getContent());
+            ps.setString(6, message.getMentionTarget());
+            ps.setObject(7, message.getRound());
+            ps.setString(8, message.getChatMessageId() != null ? message.getChatMessageId() : "");
+            ps.setString(9, message.getCreatedAt());
+            return ps;
+        }, keyHolder);
+        if (keyHolder.getKey() != null) {
+            message.setId(keyHolder.getKey().longValue());
+        }
+        log.info("消息写入成功: id={}, chat_message_id={}, group_id={}, sender={}, round={}, rows={}",
+                message.getId(), message.getChatMessageId(), message.getGroupId(),
+                message.getSenderName(), message.getRound(), rows);
         return rows;
     }
 

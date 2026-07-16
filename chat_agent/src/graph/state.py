@@ -35,6 +35,12 @@ class GroupChatState(TypedDict):
     # sender_name: 消息发送者名称（用于 router_node 防自问自答）
     sender_name: str
 
+    # chat_type: group | private，由 chat_server 显式传入
+    chat_type: str
+
+    # avatar_drive: 前端是否打开数字人舞台；True 时 LiteAvatar 走 OAC 口型注入
+    avatar_drive: bool
+
     # history_messages: 最近 K 轮历史消息原文，按时间正序排列
     history_messages: list[dict]
 
@@ -138,6 +144,18 @@ class GroupChatState(TypedDict):
 
     # memory_context: Memory inject 注入的历史记忆文本，拼接到 system_prompt 中使用
     memory_context: str
+
+    # memory_ids: 本轮注入引用的记忆 ID，供前端展示 / cite
+    memory_ids: list[str]
+
+    # web_search_context: 本轮联网检索摘要（按角色注入前使用）
+    web_search_context: str
+
+    # run_id: 一次用户消息的独立执行 ID（与 SSE / checkpoint 对齐）
+    run_id: str
+
+    # scrape_triggered: entry 是否已异步提交采集任务
+    scrape_triggered: bool
 
     # ================================================================
     # 记忆区（Memory Agent Platform 集成 —— Auto-Ingest I12）

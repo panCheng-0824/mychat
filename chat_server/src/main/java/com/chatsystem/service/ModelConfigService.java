@@ -9,11 +9,12 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.time.ZonedDateTime;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
 /**
- * 模型配置业务层 —— CRUD + 连通性测试
+ * 模型配置业务层 —— 全局共享 CRUD + 连通性测试
  */
 @Service
 public class ModelConfigService {
@@ -29,15 +30,71 @@ public class ModelConfigService {
     }
 
     public ModelConfigView create(ModelConfig config) {
-        validate(config, true);
+        validate(config);
         config.setCreatedAt(ZonedDateTime.now().toString());
         repository.insert(config);
         log.info("模型配置创建成功: id={}, name={}, provider={}", config.getId(), config.getName(), config.getProvider());
         return ModelConfigView.from(config);
     }
 
-    public List<ModelConfigView> listAll(String sessionId) {
-        return repository.findAll(sessionId).stream().map(ModelConfigView::from).toList();
+    public List<ModelConfigView> listAll() {
+        return repository.findAll().stream().map(ModelConfigView::from).toList();
+    }
+
+    public List<ModelConfigView> listByModelType(String modelType) {
+        return repository.findByModelType(modelType).stream().map(ModelConfigView::from).toList();
+    }
+
+    /** 默认 text 模型：优先全局默认（若为 text），否则取第一个 text 配置 */
+    public Optional<ModelConfig> findDefaultTextModel() {
+        Optional<ModelConfig> globalDefault = repository.findDefault();
+        if (globalDefault.isPresent() && isTextModel(globalDefault.get())) {
+            return globalDefault;
+        }
+        List<ModelConfig> textModels = repository.findByModelType("text");
+        return textModels.isEmpty() ? Optional.empty() : Optional.of(textModels.get(0));
+    }
+
+    public static boolean isTextModel(ModelConfig config) {
+        if (config == null) {
+            return false;
+        }
+        String type = config.getModelType();
+        return type == null || type.isBlank() || "text".equalsIgnoreCase(type.trim());
+    }
+
+    public ModelConfig getTextModelById(Long id) {
+        ModelConfig config = getById(id);
+        if (!isTextModel(config)) {
+            throw new IllegalArgumentException("所选模型不是 text（文本）类型");
+        }
+        return config;
+    }
+
+    public static boolean isAsrModel(ModelConfig config) {
+        return config != null && "asr".equalsIgnoreCase(
+                config.getModelType() == null ? "" : config.getModelType().trim());
+    }
+
+    public static boolean isTtsModel(ModelConfig config) {
+        return config != null && "tts".equalsIgnoreCase(
+                config.getModelType() == null ? "" : config.getModelType().trim());
+    }
+
+    public ModelConfig getAsrModelById(Long id) {
+        ModelConfig config = getById(id);
+        if (!isAsrModel(config)) {
+            throw new IllegalArgumentException("所选模型不是 asr（语音识别）类型");
+        }
+        return config;
+    }
+
+    public ModelConfig getTtsModelById(Long id) {
+        ModelConfig config = getById(id);
+        if (!isTtsModel(config)) {
+            throw new IllegalArgumentException("所选模型不是 tts（语音合成）类型");
+        }
+        return config;
     }
 
     public ModelConfig getById(Long id) {
@@ -50,7 +107,7 @@ public class ModelConfigService {
 
     public ModelConfigView update(Long id, ModelConfig incoming) {
         ModelConfig existing = getById(id);
-        validate(incoming, false);
+        validate(incoming);
 
         existing.setName(incoming.getName().trim());
         existing.setProvider(incoming.getProvider().trim().toLowerCase());
@@ -59,8 +116,9 @@ public class ModelConfigService {
         if (incoming.getModelType() != null && !incoming.getModelType().isBlank()) {
             existing.setModelType(incoming.getModelType().trim().toLowerCase());
         }
+        existing.setTtsSpeakerOptions(incoming.getTtsSpeakerOptions() != null ? incoming.getTtsSpeakerOptions().trim() : "");
+        existing.setTtsSpeaker(incoming.getTtsSpeaker() != null ? incoming.getTtsSpeaker().trim() : "");
 
-        // Key 为空或占位符时保留原值
         String newKey = incoming.getApiKey();
         if (newKey != null && !newKey.isBlank() && !isPlaceholderKey(newKey)) {
             existing.setApiKey(newKey.trim());
@@ -79,24 +137,22 @@ public class ModelConfigService {
         }
     }
 
-    /**
-     * 测试连通性：支持按 id 测试已保存配置，或直接传入参数测试（保存前）
-     */
-    public ModelTestResult testConnection(Long id, String provider, String model, String baseUrl, String apiKey) {
+    public ModelTestResult testConnection(Long id, String provider, String model, String baseUrl,
+                                          String apiKey, String modelType, String testInput,
+                                          String voice, String audioBase64) {
         if (id != null) {
             ModelConfig saved = getById(id);
             String key = (apiKey != null && !apiKey.isBlank() && !isPlaceholderKey(apiKey))
                     ? apiKey.trim() : saved.getApiKey();
             return connectivityService.testConnection(
-                    saved.getProvider(), saved.getModel(), saved.getBaseUrl(), key);
+                    saved.getProvider(), saved.getModel(), saved.getBaseUrl(), key, saved.getModelType(),
+                    testInput, voice, audioBase64);
         }
-        return connectivityService.testConnection(provider, model, baseUrl, apiKey);
+        return connectivityService.testConnection(provider, model, baseUrl, apiKey, modelType,
+                testInput, voice, audioBase64);
     }
 
-    private void validate(ModelConfig config, boolean requireSession) {
-        if (requireSession && (config.getSessionId() == null || config.getSessionId().isBlank())) {
-            throw new IllegalArgumentException("session_id 不能为空");
-        }
+    private void validate(ModelConfig config) {
         if (config.getName() == null || config.getName().isBlank()) {
             throw new IllegalArgumentException("配置名称不能为空");
         }
@@ -116,19 +172,44 @@ public class ModelConfigService {
         if (config.getApiKey() == null || config.getApiKey().isBlank()) {
             throw new IllegalArgumentException("API Key 不能为空");
         }
+        validateTtsSpeaker(config);
     }
 
-    /** 判断是否为前端传来的占位 Key（含 ****） */
+    private void validateTtsSpeaker(ModelConfig config) {
+        if (!isTtsModel(config)) {
+            config.setTtsSpeakerOptions("");
+            config.setTtsSpeaker("");
+            return;
+        }
+        String options = config.getTtsSpeakerOptions() != null ? config.getTtsSpeakerOptions().trim() : "";
+        String speaker = config.getTtsSpeaker() != null ? config.getTtsSpeaker().trim() : "";
+        config.setTtsSpeakerOptions(options);
+        config.setTtsSpeaker(speaker);
+        List<String> speakers = parseSpeakerOptions(options);
+        if (!speakers.isEmpty() && speaker.isBlank()) {
+            throw new IllegalArgumentException("TTS 模型需选择默认 Speaker");
+        }
+        if (!speaker.isBlank() && !speakers.isEmpty() && !speakers.contains(speaker)) {
+            throw new IllegalArgumentException("默认 Speaker 必须在选项列表中");
+        }
+    }
+
+    static List<String> parseSpeakerOptions(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        return Arrays.stream(raw.split("[|｜]"))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .toList();
+    }
+
     private boolean isPlaceholderKey(String key) {
         return key.contains("****");
     }
 
-    /**
-     * 将指定模型配置设为默认全局模型。
-     * 同一 session 下只允许一个默认，设置新的默认会自动取消旧的。
-     */
     public void setDefault(Long id) {
-        getById(id);  // 确保存在
+        getById(id);
         int rows = repository.setDefault(id);
         if (rows == 0) {
             throw new RuntimeException("设置默认模型失败");
@@ -136,10 +217,7 @@ public class ModelConfigService {
         log.info("默认模型设置成功: id={}", id);
     }
 
-    /**
-     * 查找默认模型配置（供 ContextBuilder 使用）
-     */
-    public Optional<ModelConfig> findDefault(String sessionId) {
-        return repository.findDefault(sessionId);
+    public Optional<ModelConfig> findDefault() {
+        return repository.findDefault();
     }
 }

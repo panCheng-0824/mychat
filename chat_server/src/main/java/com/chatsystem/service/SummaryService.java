@@ -181,13 +181,19 @@ public class SummaryService {
             int rows = summaryRepository.insert(summary);
             log.info("L2 话题摘要保存成功: group_id={}, topic={}, round_range={}, rows={}",
                     groupId, topic, roundRange, rows);
-
-            // ---- 新增 L2 后检查是否需要触发 L3 ----
-            maybeTriggerL3(groupId);
-
         } catch (Exception e) {
-            log.error("L2 话题摘要保存失败: group_id={}, topic={}, error={}",
+            // 摘要失败不影响主回复；仅记错误日志
+            log.error("L2 话题摘要保存失败（不影响主回复）: group_id={}, topic={}, error={}",
                     groupId, topic, e.getMessage(), e);
+            return;
+        }
+
+        // L3 触发单独 try，避免级联失败影响 L2 已成功落库的语义
+        try {
+            maybeTriggerL3(groupId);
+        } catch (Exception e) {
+            log.error("L3 触发检查失败（不影响主回复）: group_id={}, error={}",
+                    groupId, e.getMessage(), e);
         }
     }
 
@@ -414,7 +420,9 @@ public class SummaryService {
             int rows = summaryRepository.insert(summary);
             log.info("L3 全局综述保存成功: group_id={}, rows={}", groupId, rows);
         } catch (Exception e) {
-            log.error("L3 全局综述保存失败: group_id={}, error={}", groupId, e.getMessage(), e);
+            // 摘要失败不影响主回复
+            log.error("L3 全局综述保存失败（不影响主回复）: group_id={}, error={}",
+                    groupId, e.getMessage(), e);
         }
     }
 }

@@ -132,20 +132,25 @@ async def _execute_group_chat(
         Dict: 流式事件（chunk / done / round_end / summary）
     """
     thread_id = params.get("thread_id", "unknown")
+    # run_id：一次用户消息的独立执行 ID。checkpoint 必须用 run_id，
+    # 不能只用 groupId(thread_id)，否则连续两条消息会串状态。
+    run_id = params.get("run_id") or params.get("_messageId") or thread_id
+    chat_type = params.get("chat_type", "group")
     agents = params.get("agents", [])
     user_message = params.get("user_message", "")
     trace_id = get_trace_id()
     message_id = params.get("_messageId", "")
 
-    # Session 复用：同一 thread_id 返回同一 sessionId
+    # Session 复用：同一 thread_id 返回同一 sessionId（会话级）
     session_id = _session_manager.get_or_create_session(thread_id)
     _session_manager.update_session_state(session_id, {"state": "generating"})
 
     logger.info(
-        "[%s] group_chat 开始 —— thread_id=%s, session_id=%s, message_id=%s, agents=%s, "
-        "user_message_len=%d, history_count=%d, max_rounds=%d",
-        trace_id, thread_id, session_id, message_id,
+        "[%s] group_chat 开始 —— thread_id=%s, run_id=%s, chat_type=%s, session_id=%s, "
+        "message_id=%s, agents=%s, sender_name=%s, user_message_len=%d, history_count=%d, max_rounds=%d",
+        trace_id, thread_id, run_id, chat_type, session_id, message_id,
         [a.get("name", "?") for a in agents],
+        params.get("sender_name", ""),
         len(user_message),
         len(params.get("history_messages", [])),
         params.get("max_rounds", 5),
@@ -154,12 +159,20 @@ async def _execute_group_chat(
     # ---- 从 params 构造 GroupChatState 初始状态 ----
     initial_state: Dict[str, Any] = {
         "thread_id": params.get("thread_id", ""),
+        "run_id": str(run_id),
         "group_context": params.get("group_context", {}),
         "agents": params.get("agents", []),
         "user_message": params.get("user_message", ""),
         "sender_name": params.get("sender_name", ""),  # 防自问自答：消息发送者
         "history_messages": params.get("history_messages", []),
         "summary_context": params.get("summary_context", {}),
+        "chat_type": params.get("chat_type", "group"),
+        # 舞台打开才驱动 OAC；关闭时 agent 不 inject，交由前端浏览器 TTS
+        "avatar_drive": bool(params.get("avatar_drive", False)),
+        "memory_context": "",
+        "memory_ids": [],
+        "web_search_context": "",
+        "scrape_triggered": False,
         # 以下字段由 entry_node 初始化，此处提供空默认值
         "responders": [],
         "response_mode": "parallel",
@@ -198,8 +211,15 @@ async def _execute_group_chat(
     set_stream_queue(stream_queue)
 
     # ---- 编译 LangGraph 图 ----
-    graph = build_graph()
-    logger.info("[%s] graph 编译完成，开始流式执行", trace_id)
+    from src.graph.builder import build_graph, build_private_graph
+    use_private = str(params.get("chat_type", "group")).lower() == "private"
+    graph = build_private_graph() if use_private else build_graph()
+    logger.info(
+        "[%s] graph 编译完成（%s），开始流式执行, run_id=%s",
+        trace_id,
+        "private_chat" if use_private else "group_chat",
+        run_id,
+    )
 
     # 用于收集最终 state 的容器
     final_state: Dict[str, Any] = {}
@@ -213,37 +233,46 @@ async def _execute_group_chat(
         nonlocal final_state
         node_order: list[str] = []
 
-        # ---- 检查是否有历史 checkpoint ----
-        config = {"configurable": {"thread_id": thread_id}}
+        # ---- checkpoint key = run_id（一次用户消息一次独立执行）----
+        # 不再用 groupId 作为 checkpoint thread_id，避免跨消息状态串线。
+        config = {"configurable": {"thread_id": str(run_id)}}
         last_state = await graph.aget_state(config)
         has_checkpoint = last_state is not None and last_state.values
 
-        if has_checkpoint:
+        # 正常聊天发送：始终用完整 initial_state 开跑。
+        # 仅当明确需要断点续跑且 next 非空时才 resume（当前产品路径默认全新）。
+        if has_checkpoint and last_state.next:
             cp_values = last_state.values
             logger.info(
-                "[%s] 🔄 检测到历史 checkpoint，从断点续传 | "
-                "resume_from=%s, round=%s/%s, topic=%s, "
-                "已发言=%s, responders=%s",
+                "[%s] 🔄 检测到未完成 checkpoint，从断点续传 | run_id=%s, "
+                "resume_from=%s, round=%s/%s, topic=%s",
                 trace_id,
+                run_id,
                 last_state.next or "?",
                 cp_values.get("round_index", "?"),
                 cp_values.get("max_rounds", "?"),
                 cp_values.get("current_topic", "?"),
-                [r.get("agent_name") for r in cp_values.get("agent_responses", [])] or "（无）",
-                cp_values.get("responders", []),
             )
             final_state = dict(cp_values)
             input_data = {"user_message": user_message}
         else:
+            if has_checkpoint:
+                logger.info(
+                    "[%s] ♻️ 存在已结束 checkpoint，忽略并全新启动 | run_id=%s",
+                    trace_id, run_id,
+                )
             logger.info(
-                "[%s] 🆕 无历史 checkpoint，全新启动 | "
-                "thread_id=%s, agents=%s, topic=%s, max_rounds=%d, history=%d 条",
+                "[%s] 🆕 全新启动 | thread_id=%s, run_id=%s, chat_type=%s, agents=%s, "
+                "topic=%s, max_rounds=%d, history=%d 条, sender_name=%s",
                 trace_id,
                 thread_id,
+                run_id,
+                chat_type,
                 [a.get("name", "?") for a in agents],
                 params.get("group_context", {}).get("topic", ""),
                 params.get("max_rounds", 5),
                 len(params.get("history_messages", [])),
+                params.get("sender_name", ""),
             )
             input_data = initial_state
 
@@ -783,6 +812,18 @@ async def rpc_handler(request: Request):
         redis_client = getattr(request.app.state, "redis_client", None)
         if redis_client:
             set_redis_client(redis_client)
+        # 兼容：若 context 已标 private，仍走同一执行器（内部选私聊图）
+        event_generator = _execute_group_chat(params, llm_client)
+    elif method == "private_chat":
+        from src.graph.nodes import set_redis_client
+        redis_client = getattr(request.app.state, "redis_client", None)
+        if redis_client:
+            set_redis_client(redis_client)
+        # 强制私聊语义：独立 method，便于日志与观测
+        params = dict(params) if isinstance(params, dict) else {}
+        params["chat_type"] = "private"
+        params["max_rounds"] = 1
+        logger.info("[%s] 路由 private_chat → 私聊快路径图", trace_id)
         event_generator = _execute_group_chat(params, llm_client)
     elif method == "generate_summary":
         event_generator = _execute_generate_summary(params, llm_client)

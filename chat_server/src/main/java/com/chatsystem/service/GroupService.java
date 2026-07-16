@@ -31,6 +31,7 @@ import java.util.*;
 public class GroupService {
 
     private static final Logger log = LoggerFactory.getLogger(GroupService.class);
+    private static final String FREE_CHAT_TOPIC = "自由对话";
 
     private final GroupRepository groupRepository;
     private final AgentRepository agentRepository;
@@ -72,10 +73,10 @@ public class GroupService {
             log.error("群聊创建失败: 群聊名称不能为空");
             throw new IllegalArgumentException("群聊名称不能为空");
         }
-        // 校验 session_id 不能为空
+        // 校验归属用户不能为空
         if (group.getSessionId() == null || group.getSessionId().trim().isEmpty()) {
-            log.error("群聊创建失败: session_id 不能为空");
-            throw new IllegalArgumentException("会话 ID（session_id）不能为空");
+            log.error("群聊创建失败: 用户标识不能为空");
+            throw new IllegalArgumentException("请先登录后再创建群聊");
         }
         // 校验成员列表不为空
         if (agentIds == null || agentIds.isEmpty()) {
@@ -98,19 +99,40 @@ public class GroupService {
             }
         }
 
+        // 个人私聊：若已存在与该角色的一对一会话，直接复用，不重复创建
+        String topic = group.getTopic() != null ? group.getTopic().trim() : "";
+        String requestedType = group.getChatType() != null ? group.getChatType().trim() : "";
+        // 兼容旧前端：topic=自由对话 且单成员 → private
+        boolean isPrivate = "private".equalsIgnoreCase(requestedType)
+                || (FREE_CHAT_TOPIC.equals(topic) && agentIds.size() == 1);
+        if (isPrivate && agentIds.size() == 1) {
+            Optional<Group> existing = groupRepository.findFreeChatBySessionAndAgent(
+                    group.getSessionId(), agentIds.get(0));
+            if (existing.isPresent()) {
+                Group reused = existing.get();
+                log.info("复用已有私聊: group_id={}, chat_type={}, agent_id={}, session={}",
+                        reused.getGroupId(), reused.getChatType(), agentIds.get(0), group.getSessionId());
+                return reused;
+            }
+        }
+
         // 生成 UUID 作为业务群聊 ID
         String groupUuid = UUID.randomUUID().toString();
         group.setGroupId(groupUuid);
         group.setName(group.getName().trim());
         // 如果 topic 为空，设置默认值
-        if (group.getTopic() == null || group.getTopic().trim().isEmpty()) {
-            group.setTopic("未指定主题");
+        if (topic.isEmpty()) {
+            group.setTopic(isPrivate ? FREE_CHAT_TOPIC : "未指定主题");
+        } else {
+            group.setTopic(topic);
         }
+        // 显式写入 chat_type，后续链路统一按该字段分流，不再猜 topic
+        group.setChatType(isPrivate ? "private" : "group");
         // 生成创建时间
         group.setCreatedAt(ZonedDateTime.now().toString());
         // FP17：设置默认配置值
         if (group.getMaxParallelResponders() == null) {
-            group.setMaxParallelResponders(3);
+            group.setMaxParallelResponders(isPrivate ? 1 : 3);
         }
         if (group.getHistoryMessageLimit() == null) {
             group.setHistoryMessageLimit(10);
@@ -118,7 +140,8 @@ public class GroupService {
 
         // 写入 groups 表
         groupRepository.insert(group);
-        log.info("群聊记录写入成功: group_id={}, name={}", groupUuid, group.getName());
+        log.info("群聊记录写入成功: group_id={}, name={}, chat_type={}",
+                groupUuid, group.getName(), group.getChatType());
 
         // 写入 group_members 表：第一个成员设为主持人
         for (int i = 0; i < agentIds.size(); i++) {
@@ -128,20 +151,20 @@ public class GroupService {
         }
 
         // 返回群聊信息（附带成员）
-        log.info("群聊创建成功: group_id={}, name={}, 成员数={}, session={}",
-                groupUuid, group.getName(), agentIds.size(), group.getSessionId());
+        log.info("群聊创建成功: group_id={}, name={}, chat_type={}, 成员数={}, session={}",
+                groupUuid, group.getName(), group.getChatType(), agentIds.size(), group.getSessionId());
         return group;
     }
 
     /**
      * 查询群聊列表
      *
-     * @param sessionId 用户会话 ID（可选，传 null 返回所有群聊）
+     * @param username 登录用户名（传 null 返回所有群聊，一般仅管理用途）
      * @return 群聊列表
      */
-    public List<Group> getAllGroups(String sessionId) {
-        log.info("查询群聊列表: session={}", sessionId != null ? sessionId : "全部");
-        return groupRepository.findAll(sessionId);
+    public List<Group> getAllGroups(String username) {
+        log.info("查询群聊列表: user={}", username != null ? username : "全部");
+        return groupRepository.findAll(username);
     }
 
     /**
@@ -325,6 +348,7 @@ public class GroupService {
                 SELECT a.id, a.name, a.system_prompt, a.tags,
                        a.nickname, a.avatar, a.gender, a.personality,
                        a.hobbies, a.birth_date, a.char_type, a.model_config_id,
+                       a.asr_model_config_id, a.tts_model_config_id, a.tts_speaker,
                        gm.is_host
                 FROM group_members gm
                 JOIN agents a ON gm.agent_id = a.id
@@ -371,23 +395,22 @@ public class GroupService {
                 member.put("char_type", charType.isEmpty() ? "AI" : charType);
                 member.put("is_host", row.get("is_host") instanceof Number n && n.intValue() == 1);
 
-                // 角色绑定的模型配置
+                // 角色绑定的 text 模型配置
                 Object modelConfigIdObj = row.get("model_config_id");
                 if (modelConfigIdObj != null && modelConfigIdObj instanceof Number n) {
-                    try {
-                        Optional<ModelConfig> mcOpt = modelConfigRepository.findById(n.longValue());
-                        if (mcOpt.isPresent()) {
-                            ModelConfig mc = mcOpt.get();
-                            Map<String, Object> mcMap = new LinkedHashMap<>();
-                            mcMap.put("provider", mc.getProvider() != null ? mc.getProvider() : "openai");
-                            mcMap.put("model", mc.getModel());
-                            mcMap.put("base_url", mc.getBaseUrl());
-                            mcMap.put("api_key", mc.getApiKey());
-                            member.put("model_config", mcMap);
-                        }
-                    } catch (Exception e) {
-                        log.warn("读取成员 {} 的模型配置失败: {}", member.get("name"), e.getMessage());
-                    }
+                    putModelConfigMap(member, n.longValue(), "model_config");
+                }
+                Object asrModelConfigIdObj = row.get("asr_model_config_id");
+                if (asrModelConfigIdObj != null && asrModelConfigIdObj instanceof Number n) {
+                    putModelConfigMap(member, n.longValue(), "asr_model_config");
+                }
+                Object ttsModelConfigIdObj = row.get("tts_model_config_id");
+                if (ttsModelConfigIdObj != null && ttsModelConfigIdObj instanceof Number n) {
+                    putModelConfigMap(member, n.longValue(), "tts_model_config");
+                }
+                String agentTtsSpeaker = row.get("tts_speaker") != null ? row.get("tts_speaker").toString().trim() : "";
+                if (!agentTtsSpeaker.isEmpty()) {
+                    member.put("tts_speaker", agentTtsSpeaker);
                 }
 
                 members.add(member);
@@ -396,6 +419,28 @@ public class GroupService {
         } catch (Exception e) {
             log.error("查询群成员详情失败: groupId={}, error={}", groupId, e.getMessage(), e);
             return List.of();
+        }
+    }
+
+    private void putModelConfigMap(Map<String, Object> target, long configId, String key) {
+        try {
+            Optional<ModelConfig> mcOpt = modelConfigRepository.findById(configId);
+            if (mcOpt.isPresent()) {
+                ModelConfig mc = mcOpt.get();
+                Map<String, Object> mcMap = new LinkedHashMap<>();
+                mcMap.put("provider", mc.getProvider() != null ? mc.getProvider() : "openai");
+                mcMap.put("model", mc.getModel());
+                mcMap.put("base_url", mc.getBaseUrl());
+                mcMap.put("api_key", mc.getApiKey());
+                mcMap.put("model_type", mc.getModelType() != null ? mc.getModelType() : "text");
+                if ("tts_model_config".equals(key)) {
+                    mcMap.put("tts_speaker_options", mc.getTtsSpeakerOptions() != null ? mc.getTtsSpeakerOptions() : "");
+                    mcMap.put("tts_speaker", mc.getTtsSpeaker() != null ? mc.getTtsSpeaker() : "");
+                }
+                target.put(key, mcMap);
+            }
+        } catch (Exception e) {
+            log.warn("读取成员模型配置失败: key={}, id={}, error={}", key, configId, e.getMessage());
         }
     }
 }

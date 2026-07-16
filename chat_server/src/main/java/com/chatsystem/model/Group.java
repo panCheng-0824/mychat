@@ -45,6 +45,13 @@ public class Group {
     /** 场景描述（可选），定义讨论背景与氛围 */
     private String scenario;
 
+    /**
+     * 会话类型：group（多角色群聊）或 private（一对一私聊）。
+     * 业务判断应使用本字段，不要再依赖 topic === "自由对话"。
+     */
+    @JsonProperty("chat_type")
+    private String chatType = "group";
+
     /** FP17：并行模式下同时发言的角色数上限（默认 3） */
     @JsonProperty("max_parallel_responders")
     private Integer maxParallelResponders = 3;

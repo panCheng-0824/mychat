@@ -1,5 +1,5 @@
 <template>
-  <div class="memory-page">
+  <div class="memory-page page-shell">
     <header class="page-header">
       <div>
         <h1 class="page-title">Memory 记忆管理</h1>
@@ -38,7 +38,10 @@
             <span class="tenant-card__status" :class="'status--' + t.status">{{ t.status }}</span>
           </div>
           <span v-if="selectedTenant === t.tenantId" class="tenant-card__selected-tag">已选中</span>
-          <button class="btn-ghost btn-sm btn-ghost--danger" @click.stop="confirmDeleteTenant(t)">删除</button>
+          <div class="tenant-card__actions" @click.stop>
+            <button class="btn-ghost btn-sm" @click="openEditTenant(t)">编辑配置</button>
+            <button class="btn-ghost btn-sm btn-ghost--danger" @click="confirmDeleteTenant(t)">删除</button>
+          </div>
         </div>
       </div>
     </section>
@@ -142,7 +145,11 @@
     <Teleport to="body">
       <div v-if="showTenantForm" class="modal-overlay" data-lenis-prevent @click.self="closeTenantForm">
         <div class="modal form-modal form-modal--wide">
-          <h2>新建记忆租户</h2>
+          <h2>{{ isEditingTenant ? '编辑记忆租户' : '新建记忆租户' }}</h2>
+          <div v-if="loadingTenantDetail" class="form-loading">
+            <span class="spinner" /> 加载配置中…
+          </div>
+          <template v-else>
 
           <!-- 基本信息 -->
           <fieldset class="form-fieldset">
@@ -153,6 +160,7 @@
                   <span class="tooltip" title="唯一标识，对应群聊的 group_id，不可重复">ℹ</span>
                 </label>
                 <input v-model="tenantForm.tenant_id" placeholder="如 group-abc"
+                       :disabled="isEditingTenant"
                        :class="{ 'input-error shake': tenantIdError }"
                        @input="tenantIdError = false" />
                 <span v-if="tenantIdError" class="field-error">请输入租户 ID</span>
@@ -443,11 +451,12 @@
           <div class="form-actions">
             <span v-if="formError" class="form-error">{{ formError }}</span>
             <button class="btn-ghost" @click="closeTenantForm">取消</button>
-            <button class="btn-primary" :disabled="submittingTenant" @click="handleCreateTenant">
-              <span v-if="submittingTenant" class="spinner spinner--sm" />
-              {{ submittingTenant ? '创建中…' : '创建' }}
+            <button class="btn-primary" :disabled="submittingTenant || loadingTenantDetail" @click="handleSaveTenant">
+              <span v-if="submittingTenant || loadingTenantDetail" class="spinner spinner--sm" />
+              {{ submittingTenant ? (isEditingTenant ? '保存中…' : '创建中…') : (isEditingTenant ? '保存' : '创建') }}
             </button>
           </div>
+          </template>
         </div>
       </div>
     </Teleport>
@@ -528,6 +537,9 @@ const tenants = ref<TenantItem[]>([]);
 const loadingTenants = ref(true);
 const selectedTenant = ref('');
 const showTenantForm = ref(false);
+const editingTenantId = ref<string | null>(null);
+const loadingTenantDetail = ref(false);
+const isEditingTenant = computed(() => !!editingTenantId.value);
 const submittingTenant = ref(false);
 const showDeleteConfirm = ref(false);
 const deletingTenant = ref<TenantItem | null>(null);
@@ -625,53 +637,204 @@ async function loadTenants() {
 }
 
 function selectTenant(id: string) { selectedTenant.value = id; }
-function openCreateTenant() { formError.value = ''; tenantIdError.value = false; showTenantForm.value = true; }
-function closeTenantForm() { showTenantForm.value = false; }
 
-async function handleCreateTenant() {
+function resetTenantForm() {
+  Object.assign(tenantForm, {
+    tenant_id: '', tenant_name: '',
+    tasks: {
+      summarize: null, merge_judge: null, rerank: null,
+      inject_select: null, expiry_review: null, embedding: null,
+    },
+    storage: {
+      neo4j_uri: 'bolt://localhost:7687', neo4j_user: 'neo4j', neo4j_password: '',
+      milvus_host: 'localhost', milvus_port: '19530',
+    },
+    ingest: {
+      max_tokens: 64000, max_rounds: 15, overlap: 2,
+      auto_ingest: true, merge_mode: 'default', merge_candidate_limit: 20,
+    },
+    search: { recall_count: 20 },
+    rerank: {
+      top_k: 5, score_threshold: 3.0,
+      weights: { relevance: 0.6, freshness: 0.2, authority: 0.2 },
+    },
+    expiry: {
+      default_ttl_days: 90, min_importance_to_keep: 0.5,
+      citation_decay_days: 30, cleanup_interval_hours: 24,
+    },
+    injection: {
+      budget_tokens: 2000,
+      priorities: { persona: 0.4, knowledge: 0.4, recent_summary: 0.2 },
+    },
+    greprag: { enable_llm_channel: true },
+  });
+}
+
+function parseTaskId(task: unknown): number | null {
+  if (!task) return null;
+  if (typeof task === 'number') return task;
+  if (typeof task === 'object' && task !== null && 'id' in task) {
+    const id = (task as { id?: unknown }).id;
+    return id != null ? Number(id) : null;
+  }
+  return null;
+}
+
+function populateTenantForm(tenantId: string, tenantName: string, config: Record<string, any>) {
+  tenantForm.tenant_id = tenantId;
+  tenantForm.tenant_name = tenantName || '';
+  const tasks = config.tasks || config.llm?.tasks || {};
+  tenantForm.tasks.summarize = parseTaskId(tasks.summarize);
+  tenantForm.tasks.merge_judge = parseTaskId(tasks.merge_judge);
+  tenantForm.tasks.rerank = parseTaskId(tasks.rerank);
+  tenantForm.tasks.inject_select = parseTaskId(tasks.inject_select);
+  tenantForm.tasks.expiry_review = parseTaskId(tasks.expiry_review);
+  tenantForm.tasks.embedding = parseTaskId(tasks.embedding);
+
+  const storage = config.storage || {};
+  tenantForm.storage.neo4j_uri = storage.neo4j_uri ?? 'bolt://localhost:7687';
+  tenantForm.storage.neo4j_user = storage.neo4j_user ?? 'neo4j';
+  tenantForm.storage.neo4j_password = storage.neo4j_password ?? '';
+  tenantForm.storage.milvus_host = storage.milvus_host ?? 'localhost';
+  tenantForm.storage.milvus_port = String(storage.milvus_port ?? '19530');
+
+  const ingest = config.ingest || {};
+  tenantForm.ingest.max_tokens = ingest.max_tokens ?? 64000;
+  tenantForm.ingest.max_rounds = ingest.max_rounds ?? 15;
+  tenantForm.ingest.overlap = ingest.overlap ?? 2;
+  tenantForm.ingest.auto_ingest = ingest.auto_ingest ?? true;
+  tenantForm.ingest.merge_mode = ingest.merge_mode ?? 'default';
+  tenantForm.ingest.merge_candidate_limit = ingest.merge_candidate_limit ?? 20;
+
+  const search = config.search || {};
+  tenantForm.search.recall_count = search.recall_count ?? 20;
+
+  const rerank = config.rerank || {};
+  tenantForm.rerank.top_k = rerank.top_k ?? 5;
+  tenantForm.rerank.score_threshold = rerank.score_threshold ?? 3.0;
+  const weights = rerank.weights || {};
+  tenantForm.rerank.weights.relevance = weights.relevance ?? 0.6;
+  tenantForm.rerank.weights.freshness = weights.freshness ?? 0.2;
+  tenantForm.rerank.weights.authority = weights.authority ?? 0.2;
+
+  const expiry = config.expiry || {};
+  tenantForm.expiry.default_ttl_days = expiry.default_ttl_days ?? 90;
+  tenantForm.expiry.min_importance_to_keep = expiry.min_importance_to_keep ?? 0.5;
+  tenantForm.expiry.citation_decay_days = expiry.citation_decay_days ?? 30;
+  tenantForm.expiry.cleanup_interval_hours = expiry.cleanup_interval_hours ?? 24;
+
+  const injection = config.injection || {};
+  tenantForm.injection.budget_tokens = injection.budget_tokens ?? 2000;
+  const priorities = injection.priorities || {};
+  tenantForm.injection.priorities.persona = priorities.persona ?? 0.4;
+  tenantForm.injection.priorities.knowledge = priorities.knowledge ?? 0.4;
+  tenantForm.injection.priorities.recent_summary = priorities.recent_summary ?? 0.2;
+
+  const greprag = config.greprag || {};
+  tenantForm.greprag.enable_llm_channel = greprag.enable_llm_channel ?? true;
+}
+
+function parseConfigJson(raw: unknown): Record<string, any> {
+  if (!raw) return {};
+  if (typeof raw === 'object') return raw as Record<string, any>;
+  if (typeof raw === 'string' && raw.trim()) {
+    try { return JSON.parse(raw); } catch { return {}; }
+  }
+  return {};
+}
+
+function buildConfigPayload() {
+  const resolveModel = (id: number | null) => {
+    if (!id) return null;
+    const m = allModels.value.find(x => x.id === id);
+    return m ? { id: m.id, name: m.name, provider: m.provider, model: m.model } : null;
+  };
+  return {
+    tasks: {
+      summarize: resolveModel(tenantForm.tasks.summarize),
+      merge_judge: resolveModel(tenantForm.tasks.merge_judge),
+      rerank: resolveModel(tenantForm.tasks.rerank),
+      inject_select: resolveModel(tenantForm.tasks.inject_select),
+      expiry_review: resolveModel(tenantForm.tasks.expiry_review),
+      embedding: resolveModel(tenantForm.tasks.embedding),
+    },
+    storage: tenantForm.storage,
+    ingest: tenantForm.ingest,
+    search: tenantForm.search,
+    rerank: tenantForm.rerank,
+    expiry: tenantForm.expiry,
+    injection: tenantForm.injection,
+    greprag: tenantForm.greprag,
+  };
+}
+
+function openCreateTenant() {
   formError.value = '';
-  if (!tenantForm.tenant_id.trim()) {
-    // 先复位再置位，确保重复点击也能重新触发 shake 动画
+  tenantIdError.value = false;
+  editingTenantId.value = null;
+  resetTenantForm();
+  showTenantForm.value = true;
+}
+
+async function openEditTenant(t: TenantItem) {
+  formError.value = '';
+  tenantIdError.value = false;
+  editingTenantId.value = t.tenantId;
+  loadingTenantDetail.value = true;
+  showTenantForm.value = true;
+  try {
+    const { data } = await client.get<ApiResponse<any>>(`/memory/tenants/${t.tenantId}`);
+    const row = data.data || {};
+    const config = parseConfigJson(row.configJson ?? row.config_json);
+    populateTenantForm(
+      row.tenantId || row.tenant_id || t.tenantId,
+      row.tenantName || row.tenant_name || t.tenantName,
+      config,
+    );
+  } catch (e: any) {
+    console.error('[Memory] 加载租户配置失败', e);
+    formError.value = e?.response?.data?.message || '加载配置失败';
+    closeTenantForm();
+  } finally {
+    loadingTenantDetail.value = false;
+  }
+}
+
+function closeTenantForm() {
+  showTenantForm.value = false;
+  editingTenantId.value = null;
+  loadingTenantDetail.value = false;
+}
+
+async function handleSaveTenant() {
+  formError.value = '';
+  if (!isEditingTenant.value && !tenantForm.tenant_id.trim()) {
     tenantIdError.value = false;
     nextTick(() => { tenantIdError.value = true; });
     return;
   }
   submittingTenant.value = true;
+  const payload = {
+    tenant_name: tenantForm.tenant_name.trim(),
+    config_json: JSON.stringify(buildConfigPayload()),
+  };
   try {
-    // 根据选中的模型 ID 查找完整模型信息
-    const resolveModel = (id: number | null) => {
-      if (!id) return null;
-      const m = allModels.value.find(x => x.id === id);
-      return m ? { id: m.id, name: m.name, provider: m.provider, model: m.model } : null;
-    };
-    await client.post('/memory/tenants', {
-      tenant_id: tenantForm.tenant_id.trim(),
-      tenant_name: tenantForm.tenant_name.trim(),
-      config_json: JSON.stringify({
-        tasks: {
-          summarize: resolveModel(tenantForm.tasks.summarize),
-          merge_judge: resolveModel(tenantForm.tasks.merge_judge),
-          rerank: resolveModel(tenantForm.tasks.rerank),
-          inject_select: resolveModel(tenantForm.tasks.inject_select),
-          expiry_review: resolveModel(tenantForm.tasks.expiry_review),
-          embedding: resolveModel(tenantForm.tasks.embedding),
-        },
-        storage: tenantForm.storage,
-        ingest: tenantForm.ingest,
-        search: tenantForm.search,
-        rerank: tenantForm.rerank,
-        expiry: tenantForm.expiry,
-        injection: tenantForm.injection,
-        greprag: tenantForm.greprag,
-      }),
-    });
+    if (isEditingTenant.value && editingTenantId.value) {
+      await client.put(`/memory/tenants/${editingTenantId.value}`, payload);
+    } else {
+      await client.post('/memory/tenants', {
+        tenant_id: tenantForm.tenant_id.trim(),
+        ...payload,
+      });
+    }
     closeTenantForm();
     await loadTenants();
   } catch (e: any) {
-    console.error('[Memory] 创建租户失败', e);
-    formError.value = e?.response?.data?.message || '创建失败，请检查配置后重试';
+    console.error('[Memory] 保存租户失败', e);
+    formError.value = e?.response?.data?.message || (isEditingTenant.value ? '保存失败，请检查配置后重试' : '创建失败，请检查配置后重试');
+  } finally {
+    submittingTenant.value = false;
   }
-  finally { submittingTenant.value = false; }
 }
 
 function confirmDeleteTenant(t: TenantItem) { deletingTenant.value = t; showDeleteConfirm.value = true; }
@@ -722,14 +885,9 @@ onMounted(() => { loadTenants(); loadModels(); });
 <style scoped>
 /* ==================== Layout ==================== */
 .memory-page {
-  width: 100%; height: 100%;
-  padding: 24px 28px; max-width: 960px; margin: 0 auto;
-  overflow-y: auto; overflow-x: hidden;
+  width: 100%;
   box-sizing: border-box;
 }
-.page-header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 28px; }
-.page-header h1 { font-size: 22px; font-weight: 700; color: var(--text-primary); margin: 0 0 4px; letter-spacing: -0.01em; }
-.page-header p { font-size: 13px; color: var(--text-muted); margin: 0; }
 
 .section { margin-bottom: 32px; }
 .section-title { font-size: 14px; font-weight: 600; color: var(--text-primary); margin-bottom: 14px; padding-bottom: 10px; border-bottom: 1px solid var(--border-light); display: flex; align-items: center; gap: 6px; }
@@ -951,6 +1109,10 @@ onMounted(() => { loadTenants(); loadModels(); });
   position: sticky; bottom: 0; background: var(--bg-surface); z-index: 10;
 }
 .form-error { margin-right: auto; font-size: 12.5px; color: var(--error); font-weight: 500; }
+.form-loading {
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  padding: 48px 20px; color: var(--text-muted); font-size: 14px;
+}
 
 /* ==================== M6 标题渐变 ==================== */
 .page-title {
@@ -984,6 +1146,10 @@ onMounted(() => { loadTenants(); loadModels(); });
   font-size: 10px; font-weight: 600; color: var(--accent);
   background: var(--bg-elevated); padding: 3px 10px; border-radius: var(--radius-full);
   margin-left: auto; margin-right: 10px;
+}
+.tenant-card__actions { display: flex; gap: 6px; flex-shrink: 0; }
+.form-group input:disabled {
+  opacity: 0.65; cursor: not-allowed; background: var(--bg-primary);
 }
 .input-error { border-color: var(--error) !important; }
 .field-error { display: block; margin-top: 5px; font-size: 11.5px; color: var(--error); }

@@ -7,6 +7,8 @@
 事件格式规范：
   chunk:     {"agent_name":"物理学家","content":"量子","type":"chunk","round":1,"chunk_seq":1}
   done:      {"agent_name":"物理学家","type":"done","round":1,"chunk_seq":50}
+  tts_pending: {"agent_name":"物理学家","type":"tts_pending","round":1}
+  sync_reply: {"agent_name":"物理学家","type":"sync_reply","content":"全文","round":1,"message_id":"msg_xxx"}
   round_end: {"type":"round_end","round":1,"l1_notes":{},"chunk_seq":51}
   summary:   {"type":"summary","content":"...","chunk_seq":52}
 """

@@ -31,6 +31,10 @@ public class ModelConfig {
     private Integer isDefault = 0;
     /** 模型类型：text / embedding / asr / tts，默认 text */
     private String modelType = "text";
+    /** TTS Speaker 选项，| 或 ｜ 分隔 */
+    private String ttsSpeakerOptions = "";
+    /** TTS 默认 Speaker */
+    private String ttsSpeaker = "";
     /** 创建时间（ISO 8601） */
     private String createdAt;
 }

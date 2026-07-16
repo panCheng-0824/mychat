@@ -14,13 +14,61 @@ export interface Agent {
   personality: string;
   charType: 'AI' | 'USER';
   modelConfigId?: number | null;
+  asrModelConfigId?: number | null;
+  ttsModelConfigId?: number | null;
+  /** 角色绑定的 TTS Speaker */
+  ttsSpeaker?: string;
+  /** Cubism 模型目录名，如 Haru / Mao */
+  live2dModel?: string;
+  /** 自由对话数字人引擎：live2d / liteavatar */
+  avatarEngine?: string;
+  /** 绑定的数字人角色卡 ID（liteavatar 时使用） */
+  digitalHumanId?: string;
+  /** 绑定数字人的 LiteAvatar 资源路径 */
+  liteavatarName?: string;
   isDefault?: number;
+}
+
+/** 数字人角色卡 */
+export interface DigitalHuman {
+  id: string;
+  code: string;
+  name: string;
+  description?: string;
+  previewUrl?: string;
+  preview_url?: string;
+  tags?: string;
+  engine?: string;
+  avatarName?: string;
+  avatar_name?: string;
+  fps?: number;
+  useGpu?: number;
+  use_gpu?: number;
+  enableFastMode?: number;
+  enable_fast_mode?: number;
+  autoDownload?: number;
+  auto_download?: number;
+  cacheInMemory?: number;
+  cache_in_memory?: number;
+  online?: number;
+  enabled?: number;
+  agentId?: number | null;
+  agent_id?: number | null;
+  resourceStatus?: string;
+  resource_status?: string;
+  cacheStatus?: string;
+  cache_status?: string;
+  lastError?: string;
+  last_error?: string;
+  isOnline?: boolean;
+  is_online?: boolean;
+  createdAt?: string;
+  updated_at?: string;
 }
 
 /** LLM 模型配置 */
 export interface ModelConfig {
   id: number;
-  sessionId?: string;
   name: string;
   provider: 'anthropic' | 'openai';
   model: string;
@@ -29,6 +77,10 @@ export interface ModelConfig {
   hasApiKey?: boolean;
   isDefault?: number;       // FP17: 是否为默认全局模型
   modelType?: string;       // 模型类型：text / embedding / asr / tts
+  /** TTS Speaker 选项（| 或 ｜ 分隔） */
+  ttsSpeakerOptions?: string;
+  /** TTS 默认 Speaker */
+  ttsSpeaker?: string;
   createdAt?: string;
 }
 
@@ -38,6 +90,9 @@ export interface ModelTestResult {
   latencyMs: number;
   message: string;
   httpStatus?: number | null;
+  outputText?: string | null;
+  outputContentType?: string | null;
+  outputBase64?: string | null;
 }
 
 export interface Group {
@@ -45,6 +100,8 @@ export interface Group {
   name: string;
   topic: string;
   scenario: string;
+  /** group | private；优先用本字段判断私聊，不再仅靠 topic */
+  chat_type?: string;
   max_parallel_responders?: number;
   history_message_limit?: number;
 }
@@ -58,13 +115,16 @@ export interface Message {
   round: number;
   chatMessageId?: string;
   createdAt: string;
+  /** 本轮联网来源（增强：web_search） */
+  sources?: { title: string; url: string }[];
+  /** 本轮引用的记忆 ID */
+  memoryIds?: string[];
 }
 
 /** 群内人设面具 */
 export interface GroupPersona {
   id: number;
   groupId: string;
-  sessionId: string;
   agentId?: number;
   avatar: string;
   nickname: string;
@@ -73,10 +133,20 @@ export interface GroupPersona {
   createdAt: string;
 }
 
+export interface ProcessTraceEvent {
+  id: string;
+  agent_name: string;
+  phase: string;
+  level: 'info' | 'warn' | 'error';
+  content: string;
+  round: number;
+  ts: number;
+}
+
 export interface SseChunk {
   agent_name: string;
   content: string;
-  type: 'chunk' | 'tool_call' | 'tool_result' | 'done' | 'round_end' | 'summary' | 'system_reminder' | 'error' | 'recovered' | 'silence';
+  type: 'chunk' | 'tool_call' | 'tool_result' | 'done' | 'round_end' | 'summary' | 'system_reminder' | 'error' | 'recovered' | 'silence' | 'tts_pending' | 'sync_reply' | 'web_sources' | 'memory_refs' | 'scrape_job' | 'process';
   round: number;
   chunk_seq?: number;
   message_id?: string;
@@ -84,6 +154,18 @@ export interface SseChunk {
   total_chunks?: number;
   status?: string;
   message?: string;
+  sources?: { title: string; url: string }[];
+  memory_ids?: string[];
+  accepted?: boolean;
+  keyword?: string;
+  tool?: string;
+  audio_base64?: string;
+  sample_rate?: number;
+  oac_injected?: boolean;
+  playback_fallback?: boolean;
+  avatar_drive?: boolean;
+  phase?: string;
+  level?: 'info' | 'warn' | 'error';
 }
 
 export interface ApiResponse<T> {

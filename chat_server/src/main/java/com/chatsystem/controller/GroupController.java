@@ -11,6 +11,7 @@ import com.chatsystem.service.MessageService;
 import com.chatsystem.service.RedisService;
 import com.chatsystem.service.SummaryService;
 import com.chatsystem.repository.SummaryRepository;
+import com.chatsystem.service.AuthSupport;
 import com.chatsystem.service.PersonaResolverService;
 import com.chatsystem.model.Summary;
 import org.slf4j.Logger;
@@ -49,19 +50,22 @@ public class GroupController {
     private final ContextBuilder contextBuilder;
     private final AgentRpcClient agentRpcClient;
     private final PersonaResolverService personaResolver;
+    private final AuthSupport authSupport;
     private final RedisService redisService;
     private final SummaryRepository summaryRepository;
     private final com.fasterxml.jackson.databind.ObjectMapper objectMapper = new com.fasterxml.jackson.databind.ObjectMapper();
 
     public GroupController(GroupService groupService, MessageService messageService,
                            ContextBuilder contextBuilder, AgentRpcClient agentRpcClient,
-                           PersonaResolverService personaResolver, RedisService redisService,
+                           PersonaResolverService personaResolver, AuthSupport authSupport,
+                           RedisService redisService,
                            SummaryRepository summaryRepository) {
         this.groupService = groupService;
         this.messageService = messageService;
         this.contextBuilder = contextBuilder;
         this.agentRpcClient = agentRpcClient;
         this.personaResolver = personaResolver;
+        this.authSupport = authSupport;
         this.redisService = redisService;
         this.summaryRepository = summaryRepository;
     }
@@ -71,18 +75,28 @@ public class GroupController {
     // ============================================================
 
     @PostMapping
-    public ApiResponse<Group> createGroup(@RequestBody Map<String, Object> body) {
-        log.info("POST /api/groups - 创建群聊");
+    public ApiResponse<Group> createGroup(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestBody Map<String, Object> body) {
+        String username = authSupport.requireUsername(authorization);
+        log.info("POST /api/groups - 创建群聊, user={}", username);
         Group group = new Group();
-        group.setSessionId(getString(body, "session_id"));
+        group.setSessionId(username);
         group.setName(getString(body, "name"));
         group.setTopic(getString(body, "topic"));
         group.setScenario(getString(body, "scenario"));
+        // 显式 chat_type；空则由 GroupService 根据成员数/topic 推断
+        String chatType = getString(body, "chat_type");
+        if (chatType != null && !chatType.isBlank()) {
+            group.setChatType(chatType.trim());
+        }
         // FP17：读取群聊配置参数
         group.setMaxParallelResponders(getInt(body, "max_parallel_responders", 3));
         group.setHistoryMessageLimit(getInt(body, "history_message_limit", 10));
         List<Long> memberIds = getLongList(body, "member_ids");
         Group created = groupService.createGroup(group, memberIds);
+        log.info("群聊创建完成: group_id={}, chat_type={}, members={}",
+                created.getGroupId(), created.getChatType(), memberIds.size());
         // 自动同步群档案到 Redis
         try {
             groupService.syncGroupProfileToRedis(created.getGroupId());
@@ -94,8 +108,9 @@ public class GroupController {
 
     @GetMapping
     public ApiResponse<List<Group>> getAllGroups(
-            @RequestParam(value = "session_id", required = false) String sessionId) {
-        List<Group> groups = groupService.getAllGroups(sessionId);
+            @RequestHeader(value = "Authorization", required = false) String authorization) {
+        String username = authSupport.requireUsername(authorization);
+        List<Group> groups = groupService.getAllGroups(username);
         return ApiResponse.success(groups);
     }
 
@@ -251,19 +266,21 @@ public class GroupController {
     @PostMapping("/{id}/message")
     @ResponseStatus(HttpStatus.ACCEPTED)
     public ApiResponse<Map<String, Object>> sendMessage(
-            @PathVariable String id, @RequestBody Map<String, Object> body) {
+            @PathVariable String id,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestBody Map<String, Object> body) {
         String traceId = MDC.get("traceId");
-        log.info("[{}] POST /api/groups/{}/message", traceId, id);
+        String username = authSupport.requireUsername(authorization);
+        log.info("[{}] POST /api/groups/{}/message, user={}", traceId, id, username);
 
         Group group = groupService.getGroupById(id);
+        String chatType = resolveChatType(group);
 
         Message message = new Message();
         message.setGroupId(id);
-        String sessionId = getString(body, "session_id");
-        message.setSessionId(sessionId != null ? sessionId : group.getSessionId());
+        message.setSessionId(username);
         message.setSenderType("USER");
-        String resolvedName = personaResolver.resolveSenderName(id,
-                sessionId != null ? sessionId : group.getSessionId());
+        String resolvedName = personaResolver.resolveSenderName(id, username);
         message.setSenderName(resolvedName);
         message.setContent(getString(body, "content"));
         message.setMentionTarget(getString(body, "mention_target"));
@@ -280,18 +297,66 @@ public class GroupController {
         redisMsg.put("created_at", saved.getCreatedAt());
         redisService.appendGroupMessage(id, redisMsg);
 
-        // 生成 messageId（用于 SSE 流式追踪和断点续流）
-        String messageId = "msg_" + UUID.randomUUID().toString().substring(0, 8);
+        // 是否驱动数字人（舞台打开）：写入 ChatRun，供 SSE/Agent 分流
+        // true → LiteAvatar 走 OAC inject；false → 不注入，前端可浏览器播 TTS + 音响 UI
+        boolean avatarDrive = parseTruthy(body.get("avatar_drive"));
+        log.info("[{}] 数字人驱动标志: avatar_drive={}, group_id={}", traceId, avatarDrive, id);
+
+        // run_id：一次用户消息对应一次 Agent 执行；与 SSE stream_id 对齐，禁止断线重连隐式新建 run
+        String runId = "run_" + UUID.randomUUID().toString().substring(0, 12);
+        Map<String, String> runMeta = new LinkedHashMap<>();
+        runMeta.put("run_id", runId);
+        runMeta.put("conversation_id", id);
+        runMeta.put("chat_type", chatType);
+        runMeta.put("user_id", username);
+        runMeta.put("user_message_id", saved.getId() != null ? String.valueOf(saved.getId()) : "");
+        runMeta.put("turn_index", saved.getRound() != null ? String.valueOf(saved.getRound()) : "0");
+        runMeta.put("sender_name", resolvedName);
+        runMeta.put("status", "pending");
+        runMeta.put("user_message", saved.getContent() != null ? saved.getContent() : "");
+        runMeta.put("avatar_drive", avatarDrive ? "true" : "false");
+        redisService.saveChatRun(runId, runMeta);
+        redisService.setStreamStatus(runId, "pending");
 
         Map<String, Object> result = new HashMap<>();
-        result.put("message_id", messageId);
+        result.put("message_id", runId); // 兼容旧前端字段名：实际为 run_id / stream_id
+        result.put("run_id", runId);
+        result.put("stream_id", runId);
         result.put("db_id", saved.getId());
         result.put("group_id", saved.getGroupId());
+        result.put("chat_type", chatType);
         result.put("round", saved.getRound());
+        result.put("turn_index", saved.getRound());
+        result.put("sender_name", resolvedName);
         result.put("created_at", saved.getCreatedAt());
+        result.put("avatar_drive", avatarDrive);
 
-        log.info("[{}] 消息已接受: messageId={}, db_id={}, round={}", traceId, messageId, saved.getId(), saved.getRound());
+        log.info("[{}] 消息已接受: run_id={}, db_id={}, chat_type={}, turn={}, sender={}, avatar_drive={}",
+                traceId, runId, saved.getId(), chatType, saved.getRound(), resolvedName, avatarDrive);
         return ApiResponse.success("消息已接受", result);
+    }
+
+    /** 解析布尔开关：支持 true/1/"true"/"1" */
+    private static boolean parseTruthy(Object v) {
+        if (v == null) {
+            return false;
+        }
+        if (v instanceof Boolean b) {
+            return b;
+        }
+        String s = v.toString().trim();
+        return "1".equals(s) || "true".equalsIgnoreCase(s) || "yes".equalsIgnoreCase(s);
+    }
+
+    /** 解析会话类型：优先 chat_type，兼容旧数据 topic=自由对话 */
+    private String resolveChatType(Group group) {
+        if (group == null) {
+            return "group";
+        }
+        if (group.getChatType() != null && !group.getChatType().isBlank()) {
+            return group.getChatType();
+        }
+        return "自由对话".equals(group.getTopic()) ? "private" : "group";
     }
 
     // ============================================================
@@ -303,12 +368,22 @@ public class GroupController {
                              @RequestParam("message") String message,
                              @RequestParam(value = "k", defaultValue = "10") int k,
                              @RequestParam(value = "message_id", required = false) String messageId,
-                             @RequestParam(value = "session_id", required = false) String sessionId) {
+                             @RequestParam(value = "run_id", required = false) String runIdParam,
+                             @RequestParam(value = "sender_name", required = false) String senderNameParam,
+                             @RequestParam(value = "token", required = false) String token,
+                             @RequestHeader(value = "Authorization", required = false) String authorization) {
         String traceId = MDC.get("traceId");
-        log.info("[{}] GET /api/groups/{}/stream - messageId={}, window_k={}", traceId, id, messageId, k);
+        // run_id 优先：与 POST /message 返回值对齐；兼容旧字段 message_id
+        final String runId = (runIdParam != null && !runIdParam.isBlank())
+                ? runIdParam
+                : ((messageId != null && !messageId.isBlank())
+                ? messageId
+                : "run_" + UUID.randomUUID().toString().substring(0, 12));
+        log.info("[{}] GET /api/groups/{}/stream - run_id={}, window_k={}, sender_name={}",
+                traceId, id, runId, k, senderNameParam);
 
         if (message == null || message.trim().isEmpty()) {
-            log.warn("[{}] SSE 请求参数不合法: message 为空", traceId);
+            log.warn("[{}] SSE 请求参数不合法: message 为空, run_id={}", traceId, runId);
             SseEmitter errorEmitter = new SseEmitter();
             try {
                 errorEmitter.send(SseEmitter.event().name("error")
@@ -320,85 +395,142 @@ public class GroupController {
             return errorEmitter;
         }
 
-        groupService.getGroupById(id);
+        Group group = groupService.getGroupById(id);
+        String chatType = resolveChatType(group);
 
-        // 生成或复用 messageId
-        final String msgId = (messageId != null && !messageId.isEmpty())
-                ? messageId
-                : "msg_" + UUID.randomUUID().toString().substring(0, 8);
-
-        // 设置流式状态为 generating
-        redisService.setStreamStatus(msgId, "generating");
-
-        // 存储会话元数据
-        if (sessionId != null && !sessionId.isEmpty()) {
-            redisService.setSessionMetaField(sessionId, "current_message_id", msgId);
-            redisService.setSessionMetaField(sessionId, "current_group_id", id);
-            redisService.setSessionMetaField(sessionId, "chat_mode", "group");
+        // 幂等：同一 run_id 已在 generating/done 时，不再重复启动 Agent
+        String existingStatus = redisService.getStreamStatus(runId);
+        if ("generating".equals(existingStatus) || "done".equals(existingStatus)) {
+            log.warn("[{}] run_id={} 状态={}，拒绝重复启动 Agent，引导走 recover",
+                    traceId, runId, existingStatus);
+            SseEmitter refuseEmitter = new SseEmitter(SSE_TIMEOUT_MS);
+            try {
+                refuseEmitter.send(SseEmitter.event().name("error")
+                        .data(Map.of(
+                                "error", "该消息已在生成中或已完成，请使用 recover 恢复，勿重复触发",
+                                "run_id", runId,
+                                "status", existingStatus
+                        ), MediaType.APPLICATION_JSON));
+                refuseEmitter.complete();
+            } catch (Exception e) {
+                log.error("[{}] 幂等拒绝响应发送失败: run_id={}", traceId, runId);
+            }
+            return refuseEmitter;
         }
+
+        redisService.setStreamStatus(runId, "generating");
+        redisService.updateChatRunField(runId, "status", "generating");
+
+        // 解析当前用户并存储会话元数据
+        String username;
+        try {
+            username = authSupport.requireUsername(authorization, token);
+        } catch (IllegalArgumentException e) {
+            log.warn("[{}] SSE 未登录或 token 无效: {}", traceId, e.getMessage());
+            SseEmitter errorEmitter = new SseEmitter();
+            try {
+                errorEmitter.send(SseEmitter.event().name("error")
+                        .data(Map.of("error", e.getMessage()), MediaType.APPLICATION_JSON));
+                errorEmitter.complete();
+            } catch (Exception ex) {
+                log.error("[{}] 发送认证错误响应失败", traceId);
+            }
+            return errorEmitter;
+        }
+
+        // sender_name：优先请求参数，其次 ChatRun 元数据，再 persona 解析
+        Map<String, String> runMeta = redisService.getChatRun(runId);
+        String senderName = senderNameParam;
+        if (senderName == null || senderName.isBlank()) {
+            senderName = runMeta.getOrDefault("sender_name", "");
+        }
+        if (senderName == null || senderName.isBlank()) {
+            senderName = personaResolver.resolveSenderName(id, username);
+        }
+        Integer turnIndex = null;
+        try {
+            if (runMeta.containsKey("turn_index")) {
+                turnIndex = Integer.parseInt(runMeta.get("turn_index"));
+            }
+        } catch (NumberFormatException ignored) {
+            log.warn("[{}] ChatRun turn_index 非法: run_id={}, raw={}",
+                    traceId, runId, runMeta.get("turn_index"));
+        }
+
+        redisService.setSessionMetaField(username, "current_message_id", runId);
+        redisService.setSessionMetaField(username, "current_group_id", id);
+        redisService.setSessionMetaField(username, "chat_mode", chatType);
+
+        final String resolvedUsername = username;
+        final String resolvedSenderName = senderName;
+        final Integer resolvedTurnIndex = turnIndex;
 
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
 
         emitter.onCompletion(() ->
-                log.info("[{}] SSE 连接正常完成: group_id={}, messageId={}", traceId, id, msgId));
+                log.info("[{}] SSE 连接正常完成: group_id={}, run_id={}, chat_type={}",
+                        traceId, id, runId, chatType));
         emitter.onTimeout(() ->
-                log.warn("[{}] SSE 连接超时: group_id={}, messageId={}", traceId, id, msgId));
+                log.warn("[{}] SSE 连接超时: group_id={}, run_id={}", traceId, id, runId));
         emitter.onError(throwable ->
-                log.error("[{}] SSE 连接异常: group_id={}, messageId={}, error={}",
-                        traceId, id, msgId, throwable != null ? throwable.getMessage() : "unknown"));
+                log.error("[{}] SSE 连接异常: group_id={}, run_id={}, error={}",
+                        traceId, id, runId, throwable != null ? throwable.getMessage() : "unknown"));
 
         final String userMessage = message;
         final int windowK = k;
 
         CompletableFuture.runAsync(() -> {
             try {
-                // 从请求参数解析 mention_target（如果有 @ 指定角色）
                 String mentionTarget = null;
-                // mention_target 通过 userMessage 内容解析（前端在发送消息时提取）
-                // 这里简化：需要前端在 SSE 连接时传 mention_target 参数
-                // 暂时通过解析消息内容中的 @ 模式提取
                 if (userMessage.contains("@")) {
-                    // 尝试提取 @角色名 模式
                     int atIdx = userMessage.indexOf("@");
                     int endIdx = Math.min(userMessage.length(), atIdx + 20);
                     String afterAt = userMessage.substring(atIdx + 1, endIdx);
-                    // 简单提取：到空格或中文标点为止
                     mentionTarget = afterAt.split("[\\s，。！？；：、\"'（）]")[0].trim();
                     if (mentionTarget.isEmpty()) mentionTarget = null;
                 }
 
-                String userId = sessionId;
+                String userId = resolvedUsername;
 
-                log.info("[{}] 开始异步组装上下文: group_id={}, userId={}, mentionTarget={}",
-                        traceId, id, userId, mentionTarget);
+                log.info("[{}] 开始异步组装上下文: group_id={}, chat_type={}, run_id={}, userId={}, sender_name={}, mentionTarget={}",
+                        traceId, id, chatType, runId, userId, resolvedSenderName, mentionTarget);
                 Map<String, Object> context = contextBuilder.buildContext(
-                        id, userMessage, windowK, userId, mentionTarget);
-
-                log.info("[{}] 上下文组装完成，开始 RPC 流式调用: messageId={}", traceId, msgId);
-                agentRpcClient.streamRpcCall(context, emitter, msgId);
+                        id, userMessage, windowK, userId, mentionTarget, resolvedSenderName, runId);
+                if (resolvedTurnIndex != null) {
+                    // 同一用户 turn 内的多条 AI 回复共享 turn_index，避免 DB round 自增污染
+                    context.put("turn_index", resolvedTurnIndex);
+                }
+                // 数字人驱动：ChatRun 优先，缺省 false（关舞台 → 不 OAC inject）
+                boolean avatarDrive = "true".equalsIgnoreCase(runMeta.getOrDefault("avatar_drive", "false"));
+                context.put("avatar_drive", avatarDrive);
+                log.info("[{}] 上下文组装完成，开始 RPC: run_id={}, chat_type={}, avatar_drive={}",
+                        traceId, runId, chatType, avatarDrive);
+                agentRpcClient.streamRpcCall(context, emitter, runId);
 
             } catch (Exception e) {
-                log.error("[{}] SSE 流式推送异步执行异常: group_id={}, messageId={}, error={}",
-                        traceId, id, msgId, e.getMessage(), e);
-                redisService.setStreamStatus(msgId, "failed");
+                log.error("[{}] SSE 流式推送异步执行异常: group_id={}, run_id={}, error={}",
+                        traceId, id, runId, e.getMessage(), e);
+                redisService.setStreamStatus(runId, "failed");
+                redisService.updateChatRunField(runId, "status", "failed");
                 try {
                     emitter.send(SseEmitter.event().name("error")
-                            .data(Map.of("error", "服务内部异常: " + e.getMessage(), "message_id", msgId),
+                            .data(Map.of("error", "服务内部异常: " + e.getMessage(), "run_id", runId,
+                                    "message_id", runId),
                                     MediaType.APPLICATION_JSON));
                     emitter.complete();
                 } catch (Exception ex) {
-                    log.error("[{}] SSE error 发送失败: messageId={}", traceId, msgId);
+                    log.error("[{}] SSE error 发送失败: run_id={}", traceId, runId);
                     try { emitter.completeWithError(ex); } catch (Exception ignored) {}
                 }
             }
         });
 
-        // 响应头返回 X-Message-Id 供前端存储
         return emitter;
     }
 
     /**
-     * 断点续流端点：前端断线重连后从指定 chunk_seq 续推
+     * 断点续流端点：回放已缓冲 chunk；若仍在 generating，则轮询追尾新 chunk，直到 done/failed/超时。
+     * 绝不重新触发 Agent —— 只读 Redis 缓冲区。
      */
     @GetMapping(value = "/{id}/stream/recover", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter recoverStream(@PathVariable String id,
@@ -415,7 +547,7 @@ public class GroupController {
             log.warn("[{}] 断点续流: 消息已过期或不存在, messageId={}", traceId, messageId);
             try {
                 emitter.send(SseEmitter.event().name("error")
-                        .data(Map.of("error", "消息已过期，无法恢复", "message_id", messageId),
+                        .data(Map.of("error", "消息已过期，无法恢复", "message_id", messageId, "run_id", messageId),
                                 MediaType.APPLICATION_JSON));
                 emitter.complete();
             } catch (Exception e) {
@@ -424,54 +556,151 @@ public class GroupController {
             return emitter;
         }
 
-        List<String> chunks = redisService.getStreamChunksFrom(messageId, fromSeq);
-        log.info("[{}] 断点续流: messageId={}, status={}, fromSeq={}, remainingChunks={}",
-                traceId, messageId, status, fromSeq, chunks.size());
-
-        // 发送 recovered 事件告知前端恢复位置
-        try {
-            Map<String, Object> recoveredData = new LinkedHashMap<>();
-            recoveredData.put("message_id", messageId);
-            recoveredData.put("from_seq", fromSeq);
-            recoveredData.put("total_chunks", fromSeq - 1 + chunks.size());
-            recoveredData.put("status", status);
-            emitter.send(SseEmitter.event().name("recovered")
-                    .data(recoveredData, MediaType.APPLICATION_JSON));
-        } catch (IOException e) {
-            log.warn("[{}] recovered 事件发送失败: {}", traceId, e.getMessage());
-        }
-
-        // 逐个推送剩余 chunk
-        for (String chunkJson : chunks) {
+        // 异步回放 + 追尾，避免阻塞 Tomcat 请求线程
+        final long startFromSeq = Math.max(1, fromSeq);
+        CompletableFuture.runAsync(() -> {
             try {
-                emitter.send(SseEmitter.event().name("message")
-                        .data(chunkJson, MediaType.APPLICATION_JSON));
-            } catch (IOException e) {
-                log.warn("[{}] 断点续流 chunk 发送异常: messageId={}", traceId, messageId);
-                break;
-            }
-        }
+                long nextSeq = startFromSeq;
+                String currentStatus = status;
 
-        // 如果已完成，发送 done；否则 emitter 保持连接等待新 chunk
-        if ("done".equals(status)) {
-            try {
-                emitter.send(SseEmitter.event().name("done")
-                        .data(Map.of("message", "流式推送结束"), MediaType.APPLICATION_JSON));
-                emitter.complete();
-            } catch (IOException e) {
-                log.warn("[{}] done 事件发送失败: {}", traceId, e.getMessage());
-            }
-        } else if ("failed".equals(status)) {
-            try {
+                List<String> chunks = redisService.getStreamChunksFrom(messageId, nextSeq);
+                log.info("[{}] 断点续流初始回放: messageId={}, status={}, fromSeq={}, remainingChunks={}",
+                        traceId, messageId, currentStatus, nextSeq, chunks.size());
+
+                Map<String, Object> recoveredData = new LinkedHashMap<>();
+                recoveredData.put("message_id", messageId);
+                recoveredData.put("run_id", messageId);
+                recoveredData.put("from_seq", nextSeq);
+                recoveredData.put("total_chunks", nextSeq - 1 + chunks.size());
+                recoveredData.put("status", currentStatus);
+                emitter.send(SseEmitter.event().name("recovered")
+                        .data(recoveredData, MediaType.APPLICATION_JSON));
+
+                for (String chunkJson : chunks) {
+                    emitter.send(SseEmitter.event().name("message")
+                            .data(chunkJson, MediaType.APPLICATION_JSON));
+                    nextSeq++;
+                }
+
+                if ("done".equals(currentStatus)) {
+                    emitter.send(SseEmitter.event().name("done")
+                            .data(Map.of("message", "流式推送结束", "run_id", messageId), MediaType.APPLICATION_JSON));
+                    emitter.complete();
+                    return;
+                }
+                if ("failed".equals(currentStatus)) {
+                    Map<String, String> runMeta = redisService.getChatRun(messageId);
+                    String err = runMeta.getOrDefault("error", "消息生成失败");
+                    emitter.send(SseEmitter.event().name("error")
+                            .data(Map.of("error", err, "run_id", messageId, "message_id", messageId,
+                                    "retryable", "true"), MediaType.APPLICATION_JSON));
+                    emitter.complete();
+                    return;
+                }
+
+                // generating / pending：轮询追尾，直到终态或超时
+                log.info("[{}] 断点续流进入追尾轮询: run_id={}, nextSeq={}, status={}",
+                        traceId, messageId, nextSeq, currentStatus);
+                long deadline = System.currentTimeMillis() + SSE_TIMEOUT_MS - 10_000L;
+                int idleRounds = 0;
+                while (System.currentTimeMillis() < deadline) {
+                    Thread.sleep(350);
+                    currentStatus = redisService.getStreamStatus(messageId);
+                    long count = redisService.getStreamChunkCount(messageId);
+                    // chunk 下标从 0 开始；nextSeq 为 1-based 下一条
+                    if (count >= nextSeq) {
+                        List<String> more = redisService.getStreamChunksFrom(messageId, nextSeq);
+                        for (String chunkJson : more) {
+                            emitter.send(SseEmitter.event().name("message")
+                                    .data(chunkJson, MediaType.APPLICATION_JSON));
+                            nextSeq++;
+                        }
+                        idleRounds = 0;
+                    } else {
+                        idleRounds++;
+                    }
+
+                    if ("done".equals(currentStatus)) {
+                        // 终态前再扫一次，避免 race 丢最后几条
+                        List<String> tail = redisService.getStreamChunksFrom(messageId, nextSeq);
+                        for (String chunkJson : tail) {
+                            emitter.send(SseEmitter.event().name("message")
+                                    .data(chunkJson, MediaType.APPLICATION_JSON));
+                            nextSeq++;
+                        }
+                        emitter.send(SseEmitter.event().name("done")
+                                .data(Map.of("message", "流式推送结束", "run_id", messageId), MediaType.APPLICATION_JSON));
+                        emitter.complete();
+                        log.info("[{}] 断点续流追尾完成(done): run_id={}, nextSeq={}", traceId, messageId, nextSeq);
+                        return;
+                    }
+                    if ("failed".equals(currentStatus)) {
+                        Map<String, String> runMeta = redisService.getChatRun(messageId);
+                        String err = runMeta.getOrDefault("error", "消息生成失败");
+                        emitter.send(SseEmitter.event().name("error")
+                                .data(Map.of("error", err, "run_id", messageId, "message_id", messageId,
+                                        "retryable", "true"), MediaType.APPLICATION_JSON));
+                        emitter.complete();
+                        log.warn("[{}] 断点续流追尾结束(failed): run_id={}", traceId, messageId);
+                        return;
+                    }
+                    if (currentStatus == null) {
+                        emitter.send(SseEmitter.event().name("error")
+                                .data(Map.of("error", "流状态已过期", "run_id", messageId, "retryable", "true"),
+                                        MediaType.APPLICATION_JSON));
+                        emitter.complete();
+                        return;
+                    }
+                    // 长时间无新 chunk 打心跳，保持连接
+                    if (idleRounds > 0 && idleRounds % 20 == 0) {
+                        emitter.send(SseEmitter.event().name("ping").data(""));
+                        log.debug("[{}] recover 追尾心跳: run_id={}, nextSeq={}, status={}",
+                                traceId, messageId, nextSeq, currentStatus);
+                    }
+                }
+
+                log.warn("[{}] 断点续流追尾超时: run_id={}, nextSeq={}, status={}",
+                        traceId, messageId, nextSeq, currentStatus);
                 emitter.send(SseEmitter.event().name("error")
-                        .data(Map.of("error", "消息生成失败"), MediaType.APPLICATION_JSON));
+                        .data(Map.of("error", "恢复超时，请稍后重试", "run_id", messageId, "retryable", "true"),
+                                MediaType.APPLICATION_JSON));
                 emitter.complete();
-            } catch (IOException e) {
-                log.warn("[{}] error 事件发送失败: {}", traceId, e.getMessage());
+            } catch (IOException | IllegalStateException e) {
+                log.info("[{}] 断点续流客户端断开: run_id={}, error={}",
+                        traceId, messageId, e.getMessage());
+                try { emitter.complete(); } catch (Exception ignored) {}
+            } catch (Exception e) {
+                log.error("[{}] 断点续流异常: run_id={}, error={}",
+                        traceId, messageId, e.getMessage(), e);
+                try {
+                    emitter.send(SseEmitter.event().name("error")
+                            .data(Map.of("error", "恢复失败: " + e.getMessage(), "run_id", messageId,
+                                    "retryable", "true"), MediaType.APPLICATION_JSON));
+                    emitter.complete();
+                } catch (Exception ignored) {}
             }
-        }
+        });
 
         return emitter;
+    }
+
+    /**
+     * 查询 ChatRun 状态（调试 / 前端轮询兜底）
+     */
+    @GetMapping("/{id}/runs/{runId}")
+    public ApiResponse<Map<String, Object>> getRunStatus(@PathVariable String id,
+                                                         @PathVariable String runId) {
+        Map<String, String> meta = redisService.getChatRun(runId);
+        String streamStatus = redisService.getStreamStatus(runId);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("run_id", runId);
+        result.put("conversation_id", id);
+        result.put("stream_status", streamStatus);
+        result.putAll(meta);
+        result.put("chunk_count", redisService.getStreamChunkCount(runId));
+        log.info("查询 ChatRun: run_id={}, stream_status={}, meta_keys={}",
+                runId, streamStatus, meta.keySet());
+        return ApiResponse.success(result);
     }
 
     // ============================================================

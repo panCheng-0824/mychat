@@ -1,0 +1,90 @@
+/* ========== 列表 + 详情分栏布局 ========== */
+.split-layout {
+  display: flex;
+  gap: var(--space-4);
+  align-items: stretch;
+  min-width: 0;
+  width: 100%;
+}
+
+.split-layout__list {
+  flex: 1 1 0;
+  min-width: 0;
+  transition: width 0.3s ease, max-width 0.3s ease, flex 0.3s ease;
+  background: var(--bg-secondary);
+  border: 1px solid rgba(var(--border-rgb), 0.35);
+  border-radius: var(--radius-lg);
+  padding: var(--space-3);
+  box-shadow: var(--highlight-top);
+}
+
+/* 详情打开：左侧列表固定宽度，右侧详情铺满剩余空间 */
+.split-layout--detail-open .split-layout__list {
+  flex: 0 0 auto;
+  width: clamp(280px, 34vw, 400px);
+  max-width: 400px;
+}
+
+.split-layout__detail {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+@media (max-width: 960px) {
+  .split-layout {
+    flex-direction: column;
+  }
+  .split-layout--detail-open .split-layout__list {
+    width: 100%;
+    max-width: none;
+    flex: none;
+  }
+  .split-layout__detail {
+    width: 100%;
+    max-width: none;
+    position: relative;
+  }
+}
+
+/* ========== 响应式卡片网格 ========== */
+.card-area {
+  container-type: inline-size;
+  container-name: card-area;
+  min-width: 0;
+}
+
+.card-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: 1fr;
+  align-items: start;
+}
+
+/* 全宽列表：按容器宽度 1 / 2 / 3 列 */
+@container card-area (min-width: 540px) {
+  .card-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container card-area (min-width: 900px) {
+  .card-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* 详情打开时：左侧始终单列，避免横版卡片在多列格子里挤压错乱 */
+.card-area--narrow .card-grid {
+  grid-template-columns: 1fr !important;
+  gap: 8px;
+}
+
+.filter-empty {
+  text-align: center;
+  padding: 48px 20px;
+  color: var(--text-muted);
+  font-size: 14px;
+  border: 1px dashed rgba(var(--border-rgb), 0.45);
+  border-radius: var(--radius-lg);
+  background: rgba(var(--bg-surface-rgb), 0.6);
+}

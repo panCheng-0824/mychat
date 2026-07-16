@@ -1,8 +1,8 @@
 <!--
-  模型配置页 — CRUD + 连通性测试
+  模型配置页 — CRUD + 可用性测试
 -->
 <template>
-  <div class="model-config">
+  <div class="model-config page-shell">
     <header class="page-header">
       <div>
         <h1>模型配置</h1>
@@ -21,41 +21,154 @@
       <button class="btn-primary btn-sm" @click="openCreateForm">添加第一个配置</button>
     </div>
 
-    <div v-else class="config-list">
-      <div v-for="(c, i) in configs" :key="c.id" class="config-card spotlight-card card-stagger" :style="{ animationDelay: i * 0.04 + 's' }">
-        <div class="config-card__main">
-          <div class="config-card__icon" :class="'config-card__icon--' + c.provider">
-            {{ c.provider === 'anthropic' ? 'A' : 'O' }}
-          </div>
-          <div class="config-card__body">
-            <div class="config-card__head">
-              <span class="config-card__name">{{ c.name }}</span>
-              <span v-if="c.isDefault" class="config-card__badge config-card__badge--default">默认</span>
-              <span class="config-card__badge" :class="'config-card__badge--' + (c.modelType || 'text')">{{ typeLabel(c.modelType) }}</span>
-              <span class="config-card__badge">{{ providerLabel(c.provider) }}</span>
+    <div v-else>
+      <FilterTabs v-model="typeTab" :tabs="typeTabs" />
+      <div v-if="!filteredConfigs.length" class="filter-empty">该类型下暂无配置</div>
+      <div v-else class="split-layout" :class="{ 'split-layout--detail-open': selectedConfig }">
+      <div
+        class="split-layout__list card-area"
+        :class="{ 'card-area--narrow': !!selectedConfig }"
+      >
+        <div class="card-grid">
+        <div
+          v-for="(c, i) in filteredConfigs" :key="c.id"
+          class="config-card spotlight-card card-stagger"
+          :class="{ 'config-card--selected': selectedConfig?.id === c.id, 'config-card--compact': !!selectedConfig, visible: cardsVisible }"
+          :style="{ animationDelay: cardsVisible ? i * 0.04 + 's' : '0s' }"
+          @click="selectConfig(c)"
+        >
+          <div class="config-card__main">
+            <div class="config-card__icon" :class="'config-card__icon--' + c.provider">
+              {{ c.provider === 'anthropic' ? 'A' : 'O' }}
             </div>
-            <p class="config-card__model">{{ c.model }}</p>
-            <p class="config-card__url">{{ c.baseUrl }}</p>
-            <p v-if="c.apiKeyMasked" class="config-card__key">Key: {{ c.apiKeyMasked }}</p>
+            <div class="config-card__body">
+              <div class="config-card__head">
+                <span class="config-card__name">{{ c.name }}</span>
+                <span v-if="c.isDefault" class="config-card__badge config-card__badge--default">默认</span>
+              </div>
+              <p class="config-card__model">{{ c.model }}</p>
+              <div v-if="!selectedConfig" class="config-card__badges">
+                <span class="config-card__badge" :class="'config-card__badge--' + (c.modelType || 'text')">{{ typeLabel(c.modelType) }}</span>
+                <span class="config-card__badge">{{ providerLabel(c.provider) }}</span>
+              </div>
+            </div>
+          </div>
+          <div v-if="!selectedConfig" class="config-card__actions" @click.stop>
+            <button class="btn-ghost btn-sm btn-test" :disabled="testingId === c.id || !supportsTest(c.provider, c.modelType || 'text')" @click="testSaved(c)">
+              <span v-if="testingId === c.id" class="spinner spinner--sm" />
+              <svg v-else width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="M22 4L12 14.01l-3-3"/></svg>
+              测试
+            </button>
+            <button class="btn-ghost btn-sm" @click="openEditForm(c)">编辑</button>
           </div>
         </div>
-        <div class="config-card__actions">
-          <button class="btn-ghost btn-sm btn-test" :disabled="testingId === c.id" @click="testSaved(c)">
-            <span v-if="testingId === c.id" class="spinner spinner--sm" />
-            <svg v-else width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="M22 4L12 14.01l-3-3"/></svg>
-            测试
-          </button>
-          <button class="btn-ghost btn-sm" @click="openEditForm(c)">编辑</button>
-          <button class="btn-ghost btn-sm" :class="{ 'btn-ghost--active': c.isDefault }" :disabled="settingDefaultId === c.id || !!c.isDefault" @click="setDefault(c)">
-            <span v-if="settingDefaultId === c.id" class="spinner spinner--sm" />
-            {{ c.isDefault ? '已是默认' : '设为默认' }}
-          </button>
-          <button class="btn-ghost btn-sm btn-ghost--danger" @click="confirmDelete(c)">删除</button>
         </div>
-        <div v-if="testResults[c.id]" class="config-card__test-result" :class="testResults[c.id]!.success ? 'test-ok' : 'test-fail'">
-          {{ testResults[c.id]!.message }}
-          <span v-if="testResults[c.id]!.latencyMs"> · {{ testResults[c.id]!.latencyMs }}ms</span>
-        </div>
+      </div>
+
+      <Transition name="detail">
+        <aside v-if="selectedConfig" class="detail-panel split-layout__detail">
+          <button class="detail-panel__close" @click="selectedConfig = null" aria-label="关闭">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+          <div class="detail-panel__hero" :style="{ background: providerGradient(selectedConfig.provider) }">
+            <div class="detail-panel__icon" :class="'detail-panel__icon--' + selectedConfig.provider">
+              {{ selectedConfig.provider === 'anthropic' ? 'A' : 'O' }}
+            </div>
+          </div>
+          <div class="detail-panel__body">
+            <div class="detail-panel__head">
+              <div class="detail-panel__head-main">
+                <h2 class="detail-panel__title">{{ selectedConfig.name }}</h2>
+                <p class="detail-panel__subtitle">{{ providerLabel(selectedConfig.provider) }} · {{ typeLabel(selectedConfig.modelType) }}</p>
+              </div>
+              <button class="btn-ghost btn-sm detail-panel__edit" @click="openEditForm(selectedConfig)">编辑</button>
+            </div>
+            <div class="detail-panel__chips">
+              <span v-if="selectedConfig.isDefault" class="chip chip--accent">默认配置</span>
+              <span class="chip">{{ providerLabel(selectedConfig.provider) }}</span>
+              <span class="chip">{{ typeLabel(selectedConfig.modelType) }}</span>
+            </div>
+            <div class="detail-block">
+              <h4>模型</h4>
+              <p class="detail-block__mono">{{ selectedConfig.model }}</p>
+            </div>
+            <div class="detail-block">
+              <h4>API 地址</h4>
+              <p class="detail-block__mono detail-block__mono--break">{{ selectedConfig.baseUrl }}</p>
+            </div>
+            <div v-if="selectedConfig.apiKeyMasked" class="detail-block">
+              <h4>API Key</h4>
+              <p class="detail-block__mono">{{ selectedConfig.apiKeyMasked }}</p>
+            </div>
+            <div v-if="selectedConfig.modelType === 'tts'" class="detail-block">
+              <h4>Speaker 配置</h4>
+              <p v-if="selectedConfig.ttsSpeakerOptions"><strong>选项</strong>：{{ selectedConfig.ttsSpeakerOptions }}</p>
+              <p v-else class="field-hint">未配置 Speaker 选项</p>
+              <p v-if="selectedConfig.ttsSpeaker"><strong>默认 Speaker</strong>：{{ selectedConfig.ttsSpeaker }}</p>
+            </div>
+            <div v-if="isUsabilityType(selectedConfig.modelType || 'text')" class="detail-block">
+              <h4>测试模板</h4>
+              <div class="test-template test-template--inline">
+                <p class="field-hint">{{ testTemplateHint(selectedConfig.modelType || 'text') }}</p>
+                <div v-if="selectedConfig.modelType === 'text' || selectedConfig.modelType === 'tts'" class="form-group">
+                  <label>{{ selectedConfig.modelType === 'text' ? '测试问题' : '待合成文本' }}</label>
+                  <textarea v-model="savedTestTemplate.input" rows="3" :placeholder="defaultTestInput(selectedConfig.modelType || 'text')" />
+                </div>
+                <div v-if="selectedConfig.modelType === 'tts'" class="form-group">
+                  <label>测试 Speaker <span class="req">*</span></label>
+                  <select v-if="savedSpeakerOptions.length" v-model="savedTestTemplate.voice">
+                    <option v-for="s in savedSpeakerOptions" :key="s" :value="s">{{ s }}</option>
+                  </select>
+                  <input v-else v-model="savedTestTemplate.voice" placeholder="请先在编辑中配置 Speaker 选项" />
+                  <p v-if="!savedSpeakerOptions.length" class="field-hint">请编辑该 TTS 配置，填写 Speaker 选项（用 | 分隔）并保存。</p>
+                </div>
+                <div v-if="selectedConfig.modelType === 'asr'" class="form-group">
+                  <label>测试音频</label>
+                  <input type="file" accept="audio/*" @change="handleSavedAudioChange" />
+                  <p class="field-hint">{{ savedTestTemplate.audioFileName || '请选择一段音频用于语音识别可用性测试。' }}</p>
+                </div>
+              </div>
+            </div>
+            <div v-if="testResults[selectedConfig.id]" class="detail-block">
+              <h4>可用性测试</h4>
+              <div class="test-banner" :class="testResults[selectedConfig.id]!.success ? 'test-ok' : 'test-fail'">
+                <svg v-if="testResults[selectedConfig.id]!.success" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="M22 4L12 14.01l-3-3"/></svg>
+                <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+                <span>
+                  {{ testResults[selectedConfig.id]!.message }}
+                  <template v-if="testResults[selectedConfig.id]!.latencyMs"> · {{ testResults[selectedConfig.id]!.latencyMs }}ms</template>
+                </span>
+              </div>
+              <div v-if="testResults[selectedConfig.id]!.outputText" class="test-output">
+                <label>模型输出</label>
+                <p>{{ testResults[selectedConfig.id]!.outputText }}</p>
+              </div>
+              <audio v-if="resultAudioSrc(testResults[selectedConfig.id])" class="test-audio" controls :src="resultAudioSrc(testResults[selectedConfig.id])"></audio>
+            </div>
+          </div>
+          <div class="detail-panel__footer">
+            <button
+              class="btn-ghost btn-sm btn-test"
+              :disabled="testingId === selectedConfig.id || !supportsTest(selectedConfig.provider, selectedConfig.modelType || 'text')"
+              @click="testSaved(selectedConfig)"
+            >
+              <span v-if="testingId === selectedConfig.id" class="spinner spinner--sm" />
+              <svg v-else width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="M22 4L12 14.01l-3-3"/></svg>
+              测试可用性
+            </button>
+            <button
+              class="btn-ghost btn-sm"
+              :class="{ 'btn-ghost--active': selectedConfig.isDefault }"
+              :disabled="settingDefaultId === selectedConfig.id || !!selectedConfig.isDefault"
+              @click="setDefault(selectedConfig)"
+            >
+              <span v-if="settingDefaultId === selectedConfig.id" class="spinner spinner--sm" />
+              {{ selectedConfig.isDefault ? '已是默认' : '设为默认' }}
+            </button>
+            <button class="btn-ghost btn-ghost--danger btn-sm" @click="confirmDelete(selectedConfig)">删除</button>
+          </div>
+        </aside>
+      </Transition>
       </div>
     </div>
 
@@ -83,6 +196,7 @@
             <select v-model="form.model_type">
               <option value="text">Text（文本生成）</option>
               <option value="embedding">Embedding（向量嵌入）</option>
+              <option value="rerank">Reranker（重排序）</option>
               <option value="asr">ASR（语音识别）</option>
               <option value="tts">TTS（语音合成）</option>
             </select>
@@ -104,18 +218,61 @@
             <input v-model="form.api_key" type="password" :placeholder="isEditing ? '留空则保留原 Key' : 'sk-...'" autocomplete="off" />
           </div>
 
+          <template v-if="form.model_type === 'tts'">
+            <div class="form-group">
+              <label>Speaker 选项</label>
+              <input v-model="form.tts_speaker_options" placeholder="如 serena|vivian|ryan|aiden（支持 | 或 ｜ 分隔）" />
+              <p class="field-hint">用竖线分隔多个 Speaker 名称，保存后可在下方选择默认 Speaker。</p>
+            </div>
+            <div v-if="formSpeakerOptions.length" class="form-group">
+              <label>默认 Speaker <span class="req">*</span></label>
+              <select v-model="form.tts_speaker">
+                <option value="">请选择</option>
+                <option v-for="s in formSpeakerOptions" :key="s" :value="s">{{ s }}</option>
+              </select>
+            </div>
+          </template>
+
+          <div v-if="isUsabilityType(form.model_type)" class="test-template">
+            <div class="test-template__head">
+              <strong>测试模板</strong>
+              <span>{{ testTemplateHint(form.model_type) }}</span>
+            </div>
+            <div v-if="form.model_type === 'text' || form.model_type === 'tts'" class="form-group">
+              <label>{{ form.model_type === 'text' ? '测试问题' : '待合成文本' }}</label>
+              <textarea v-model="formTestTemplate.input" rows="3" :placeholder="defaultTestInput(form.model_type)" />
+            </div>
+            <div v-if="form.model_type === 'tts'" class="form-group">
+              <label>测试 Speaker <span class="req">*</span></label>
+              <select v-if="formSpeakerOptions.length" v-model="formTestTemplate.voice">
+                <option v-for="s in formSpeakerOptions" :key="s" :value="s">{{ s }}</option>
+              </select>
+              <input v-else v-model="formTestTemplate.voice" placeholder="请先填写上方 Speaker 选项" />
+            </div>
+            <div v-if="form.model_type === 'asr'" class="form-group">
+              <label>测试音频</label>
+              <input type="file" accept="audio/*" @change="handleFormAudioChange" />
+              <p class="field-hint">{{ formTestTemplate.audioFileName || '未上传时后端会使用内置静音 WAV，仅适合连通性兜底。' }}</p>
+            </div>
+          </div>
+
           <!-- 表单内测试结果 -->
           <div v-if="formTestResult" class="test-banner" :class="formTestResult.success ? 'test-ok' : 'test-fail'">
             <svg v-if="formTestResult.success" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="M22 4L12 14.01l-3-3"/></svg>
             <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
             <span>{{ formTestResult.message }}<template v-if="formTestResult.latencyMs"> ({{ formTestResult.latencyMs }}ms)</template></span>
           </div>
+          <div v-if="formTestResult?.outputText" class="test-output">
+            <label>模型输出</label>
+            <p>{{ formTestResult.outputText }}</p>
+          </div>
+          <audio v-if="resultAudioSrc(formTestResult)" class="test-audio" controls :src="resultAudioSrc(formTestResult)"></audio>
 
           <div class="form-actions form-actions--split">
-            <button type="button" class="btn-ghost btn-test-form" :disabled="testingForm" @click="testForm">
+            <button type="button" class="btn-ghost btn-test-form" :disabled="testingForm || !canTestForm" :title="canTestForm ? '' : 'Anthropic 仅支持 text 类型测试'" @click="testForm">
               <span v-if="testingForm" class="spinner spinner--sm" />
               <svg v-else width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="M22 4L12 14.01l-3-3"/></svg>
-              测试连通性
+              测试可用性
             </button>
             <div class="form-actions__right">
               <button class="btn-ghost" @click="closeForm">取消</button>
@@ -143,14 +300,65 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue';
+import { ref, reactive, computed, onMounted, nextTick, watch } from 'vue';
 import axios from 'axios';
 import client from '../api/client';
+import FilterTabs from '../components/FilterTabs.vue';
+import type { FilterTab } from '../components/FilterTabs.vue';
 import type { ModelConfig, ModelTestResult, ApiResponse } from '../types';
 import { toast } from '../composables/useToast';
 import { useModal } from '../composables/useModal';
+import { parseSpeakerOptions } from '../utils/speakerOptions';
 
 const configs = ref<ModelConfig[]>([]);
+const selectedConfig = ref<ModelConfig | null>(null);
+const cardsVisible = ref(false);
+const typeTab = ref('all');
+
+const MODEL_TYPES = ['text', 'embedding', 'rerank', 'asr', 'tts'] as const;
+type UsabilityModelType = 'text' | 'asr' | 'tts';
+interface TestTemplate {
+  input: string;
+  voice: string;
+  audioBase64: string;
+  audioFileName: string;
+}
+
+const typeTabs = computed<FilterTab[]>(() => {
+  const list = configs.value;
+  const countByType = (t: string) => list.filter(c => (c.modelType || 'text') === t).length;
+  return [
+    { value: 'all', label: '全部', count: list.length },
+    ...MODEL_TYPES.map(t => ({ value: t, label: typeLabel(t), count: countByType(t) })),
+  ];
+});
+
+const filteredConfigs = computed(() => {
+  if (typeTab.value === 'all') return configs.value;
+  return configs.value.filter(c => (c.modelType || 'text') === typeTab.value);
+});
+
+function createTestTemplate(modelType = 'text', voice = ''): TestTemplate {
+  return {
+    input: defaultTestInput(modelType),
+    voice,
+    audioBase64: '',
+    audioFileName: '',
+  };
+}
+
+const formTestTemplate = reactive<TestTemplate>(createTestTemplate('text'));
+const savedTestTemplate = reactive<TestTemplate>(createTestTemplate('text'));
+
+function resetTestTemplate(target: TestTemplate, modelType: string, voice = '') {
+  Object.assign(target, createTestTemplate(modelType, voice));
+}
+
+watch(typeTab, () => {
+  if (selectedConfig.value && !filteredConfigs.value.some(c => c.id === selectedConfig.value!.id)) {
+    selectedConfig.value = null;
+  }
+});
 const loading = ref(true);
 const submitting = ref(false);
 const testingForm = ref(false);
@@ -171,27 +379,80 @@ const form = reactive({
   model: '',
   base_url: '',
   api_key: '',
+  tts_speaker_options: '',
+  tts_speaker: '',
 });
 
-function sid() {
-  let s = localStorage.getItem('chat_session_id');
-  if (!s) { s = 'sid_' + Math.random().toString(36).substring(2, 10); localStorage.setItem('chat_session_id', s); }
-  return s;
+const formSpeakerOptions = computed(() => parseSpeakerOptions(form.tts_speaker_options));
+const savedSpeakerOptions = computed(() =>
+  parseSpeakerOptions(selectedConfig.value?.ttsSpeakerOptions),
+);
+
+function syncFormTtsSpeaker() {
+  const options = formSpeakerOptions.value;
+  if (!options.length) {
+    form.tts_speaker = '';
+    formTestTemplate.voice = '';
+    return;
+  }
+  if (!options.includes(form.tts_speaker)) {
+    form.tts_speaker = options[0];
+  }
+  if (!options.includes(formTestTemplate.voice)) {
+    formTestTemplate.voice = form.tts_speaker || options[0];
+  }
 }
+
+function syncSavedTestVoice() {
+  const options = savedSpeakerOptions.value;
+  const defaultVoice = selectedConfig.value?.ttsSpeaker || options[0] || '';
+  resetTestTemplate(savedTestTemplate, selectedConfig.value?.modelType || 'text', defaultVoice);
+}
+
+watch(() => form.model_type, (type) => {
+  if (type !== 'tts') {
+    form.tts_speaker_options = '';
+    form.tts_speaker = '';
+  }
+  resetTestTemplate(formTestTemplate, type);
+  syncFormTtsSpeaker();
+});
+watch(() => form.tts_speaker_options, syncFormTtsSpeaker);
+watch(() => form.tts_speaker, (speaker) => {
+  if (speaker && form.model_type === 'tts') {
+    formTestTemplate.voice = speaker;
+  }
+});
+watch(() => selectedConfig.value?.id, syncSavedTestVoice);
 
 function providerLabel(p: string) {
   return p === 'anthropic' ? 'Anthropic' : 'OpenAI';
 }
 
 function typeLabel(t: string | undefined) {
-  const map: Record<string, string> = { text: '文本', embedding: '嵌入', asr: '语音识别', tts: '语音合成' };
+  const map: Record<string, string> = { text: '文本', embedding: '嵌入', rerank: '重排', asr: '语音识别', tts: '语音合成' };
   return map[t || 'text'] || '文本';
+}
+
+function isUsabilityType(type: string): type is UsabilityModelType {
+  return type === 'text' || type === 'asr' || type === 'tts';
+}
+
+function defaultTestInput(type: string) {
+  if (type === 'tts') return '你好，这是一次语音合成模型可用性测试。';
+  if (type === 'text') return '请用一句中文回答：你现在可以正常工作吗？';
+  return '';
+}
+
+function testTemplateHint(type: string) {
+  if (type === 'text') return '将用该问题进行一次真实问答。';
+  if (type === 'tts') return '将用该文本和 Speaker 生成一段可播放音频。';
+  return '将上传的音频发送给 ASR 模型并展示转写文本。';
 }
 
 function normalizeConfig(c: Record<string, unknown>): ModelConfig {
   return {
     id: c.id as number,
-    sessionId: c.sessionId as string | undefined,
     name: (c.name as string) || '',
     provider: ((c.provider as string) || 'openai') as 'openai' | 'anthropic',
     model: (c.model as string) || '',
@@ -200,15 +461,34 @@ function normalizeConfig(c: Record<string, unknown>): ModelConfig {
     hasApiKey: !!(c.hasApiKey ?? c.has_api_key),
     isDefault: (c.isDefault as number) ?? (c.is_default as number) ?? 0,
     modelType: (c.modelType as string) || (c.model_type as string) || 'text',
+    ttsSpeakerOptions: (c.ttsSpeakerOptions as string) || (c.tts_speaker_options as string) || '',
+    ttsSpeaker: (c.ttsSpeaker as string) || (c.tts_speaker as string) || '',
     createdAt: (c.createdAt as string) || (c.created_at as string),
   };
+}
+
+function providerGradient(provider: string) {
+  return provider === 'anthropic'
+    ? 'linear-gradient(135deg, #d97706, #ea580c)'
+    : 'linear-gradient(135deg, #10a37f, #1a7f64)';
+}
+
+function selectConfig(c: ModelConfig) { selectedConfig.value = c; }
+
+function syncSelectedConfig() {
+  if (!selectedConfig.value) return;
+  const next = configs.value.find(c => c.id === selectedConfig.value!.id);
+  selectedConfig.value = next ?? null;
 }
 
 async function loadConfigs() {
   loading.value = true;
   try {
-    const { data } = await client.get<ApiResponse<ModelConfig[]>>('/model-configs', { params: { session_id: sid() } });
+    const { data } = await client.get<ApiResponse<ModelConfig[]>>('/model-configs');
     configs.value = (data.data || []).map(c => normalizeConfig(c as unknown as Record<string, unknown>));
+    syncSelectedConfig();
+    await nextTick();
+    cardsVisible.value = true;
   } catch (e) {
     console.error('[ModelConfig] 加载失败', e);
   } finally {
@@ -220,7 +500,10 @@ function openCreateForm() {
   isEditing.value = false;
   editingId.value = null;
   formTestResult.value = null;
-  Object.assign(form, { name: '', provider: 'openai', model_type: 'text', model: '', base_url: '', api_key: '' });
+  Object.assign(form, {
+    name: '', provider: 'openai', model_type: 'text', model: '', base_url: '', api_key: '',
+    tts_speaker_options: '', tts_speaker: '',
+  });
   showForm.value = true;
 }
 
@@ -228,22 +511,77 @@ function openEditForm(c: ModelConfig) {
   isEditing.value = true;
   editingId.value = c.id;
   formTestResult.value = null;
-  Object.assign(form, { name: c.name, provider: c.provider, model_type: c.modelType || 'text', model: c.model, base_url: c.baseUrl, api_key: '' });
+  Object.assign(form, {
+    name: c.name, provider: c.provider, model_type: c.modelType || 'text', model: c.model,
+    base_url: c.baseUrl, api_key: '', tts_speaker_options: c.ttsSpeakerOptions || '',
+    tts_speaker: c.ttsSpeaker || '',
+  });
+  syncFormTtsSpeaker();
   showForm.value = true;
 }
 
 function closeForm() { showForm.value = false; formTestResult.value = null; }
 
-function buildTestPayload(extra?: { id?: number }) {
+function applyTestTemplate(payload: Record<string, unknown>, modelType: string, template: TestTemplate) {
+  if (modelType === 'text' || modelType === 'tts') {
+    payload.test_input = template.input.trim() || defaultTestInput(modelType);
+  }
+  if (modelType === 'tts' && template.voice.trim()) {
+    payload.voice = template.voice.trim();
+  }
+  if (modelType === 'asr' && template.audioBase64) {
+    payload.audio_base64 = template.audioBase64;
+  }
+}
+
+function buildTestPayload(extra?: Record<string, unknown> & { id?: number; modelType?: string }) {
   const payload: Record<string, unknown> = { ...extra };
   if (!extra?.id) {
     payload.provider = form.provider;
     payload.model = form.model.trim();
     payload.base_url = form.base_url.trim();
     payload.api_key = form.api_key.trim();
+    payload.model_type = form.model_type;
   }
+  const modelType = (extra?.id ? extra.modelType : form.model_type) || 'text';
+  applyTestTemplate(payload, modelType, extra?.id ? savedTestTemplate : formTestTemplate);
   return payload;
 }
+
+function readAudioFile(file: File, target: TestTemplate) {
+  if (!file.type.startsWith('audio/')) {
+    toast.error('请选择音频文件');
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => {
+    target.audioBase64 = String(reader.result || '');
+    target.audioFileName = file.name;
+  };
+  reader.onerror = () => toast.error('读取音频文件失败');
+  reader.readAsDataURL(file);
+}
+
+function handleFormAudioChange(event: Event) {
+  const file = (event.target as HTMLInputElement).files?.[0];
+  if (file) readAudioFile(file, formTestTemplate);
+}
+
+function handleSavedAudioChange(event: Event) {
+  const file = (event.target as HTMLInputElement).files?.[0];
+  if (file) readAudioFile(file, savedTestTemplate);
+}
+
+function resultAudioSrc(result: ModelTestResult | null | undefined) {
+  if (!result?.outputBase64) return '';
+  return `data:${result.outputContentType || 'audio/mpeg'};base64,${result.outputBase64}`;
+}
+
+/** embedding/asr/tts/rerank 仅 OpenAI 兼容支持，Anthropic 仅支持 text */
+function supportsTest(provider: string, modelType: string): boolean {
+  return modelType === 'text' || provider === 'openai';
+}
+const canTestForm = computed(() => supportsTest(form.provider, form.model_type));
 
 async function runTest(payload: Record<string, unknown>): Promise<ModelTestResult> {
   const { data } = await axios.post<ApiResponse<ModelTestResult>>('/api/model-configs/test', payload, { timeout: 60000 });
@@ -253,10 +591,17 @@ async function runTest(payload: Record<string, unknown>): Promise<ModelTestResul
     latencyMs: result.latencyMs ?? (result as unknown as { latency_ms: number }).latency_ms ?? 0,
     message: result.message,
     httpStatus: result.httpStatus ?? (result as unknown as { http_status: number }).http_status,
+    outputText: result.outputText ?? (result as unknown as { output_text?: string }).output_text ?? '',
+    outputContentType: result.outputContentType ?? (result as unknown as { output_content_type?: string }).output_content_type ?? '',
+    outputBase64: result.outputBase64 ?? (result as unknown as { output_base64?: string }).output_base64 ?? '',
   };
 }
 
 async function testForm() {
+  if (!canTestForm.value) {
+    formTestResult.value = { success: false, latencyMs: 0, message: `Anthropic 暂不支持 ${typeLabel(form.model_type)} 类型的可用性测试` };
+    return;
+  }
   if (!form.model.trim() || !form.base_url.trim()) {
     formTestResult.value = { success: false, latencyMs: 0, message: '请先填写模型名称和 API URL' };
     return;
@@ -265,11 +610,15 @@ async function testForm() {
     formTestResult.value = { success: false, latencyMs: 0, message: '请先填写 API Key' };
     return;
   }
+  if (form.model_type === 'tts' && !formTestTemplate.voice.trim()) {
+    formTestResult.value = { success: false, latencyMs: 0, message: 'TTS 测试需选择 Speaker' };
+    return;
+  }
   testingForm.value = true;
   formTestResult.value = null;
   try {
     const payload = isEditing.value && editingId.value
-      ? buildTestPayload({ id: editingId.value, ...(form.api_key.trim() ? { api_key: form.api_key.trim() } : {}) })
+      ? buildTestPayload({ id: editingId.value, modelType: form.model_type, ...(form.api_key.trim() ? { api_key: form.api_key.trim() } : {}) })
       : buildTestPayload();
     formTestResult.value = await runTest(payload);
   } catch (e) {
@@ -281,9 +630,18 @@ async function testForm() {
 }
 
 async function testSaved(c: ModelConfig) {
+  const type = c.modelType || 'text';
+  if (!supportsTest(c.provider, type)) {
+    testResults.value = { ...testResults.value, [c.id]: { success: false, latencyMs: 0, message: `Anthropic 暂不支持 ${typeLabel(type)} 类型的可用性测试` } };
+    return;
+  }
+  if (type === 'tts' && !savedTestTemplate.voice.trim()) {
+    testResults.value = { ...testResults.value, [c.id]: { success: false, latencyMs: 0, message: 'TTS 测试需选择 Speaker' } };
+    return;
+  }
   testingId.value = c.id;
   try {
-    const result = await runTest({ id: c.id });
+    const result = await runTest(buildTestPayload({ id: c.id, modelType: type }));
     testResults.value = { ...testResults.value, [c.id]: result };
   } catch (e) {
     console.error('[ModelConfig] 测试失败', e);
@@ -302,15 +660,29 @@ async function handleSubmit() {
     toast.error('请填写 API Key');
     return;
   }
+  if (form.model_type === 'tts') {
+    const options = formSpeakerOptions.value;
+    if (!options.length) {
+      toast.error('TTS 模型需填写 Speaker 选项（用 | 分隔）');
+      return;
+    }
+    if (!form.tts_speaker.trim()) {
+      toast.error('TTS 模型需选择默认 Speaker');
+      return;
+    }
+  }
   submitting.value = true;
   const payload: Record<string, unknown> = {
-    session_id: sid(),
     name: form.name.trim(),
     provider: form.provider,
     model: form.model.trim(),
     base_url: form.base_url.trim(),
     model_type: form.model_type,
   };
+  if (form.model_type === 'tts') {
+    payload.tts_speaker_options = form.tts_speaker_options.trim();
+    payload.tts_speaker = form.tts_speaker.trim();
+  }
   if (form.api_key.trim()) payload.api_key = form.api_key.trim();
   try {
     if (isEditing.value && editingId.value) {
@@ -333,9 +705,11 @@ function confirmDelete(c: ModelConfig) { deletingConfig.value = c; showDeleteCon
 
 async function handleDelete() {
   if (!deletingConfig.value) return;
+  const deletedId = deletingConfig.value.id;
   try {
-    await client.delete(`/model-configs/${deletingConfig.value.id}`);
+    await client.delete(`/model-configs/${deletedId}`);
     showDeleteConfirm.value = false;
+    if (selectedConfig.value?.id === deletedId) selectedConfig.value = null;
     await loadConfigs();
     toast.success('配置已删除');
   } catch (e) {
@@ -363,20 +737,11 @@ useModal(showDeleteConfirm, () => { showDeleteConfirm.value = false; });
 
 onMounted(() => {
   loadConfigs();
-  // L3: 卡片 stagger 入场
-  requestAnimationFrame(() => {
-    document.querySelectorAll('.card-stagger').forEach((el, i) => {
-      setTimeout(() => el.classList.add('visible'), i * 60);
-    });
-  });
 });
 </script>
 
 <style scoped>
-.model-config { padding: 24px 28px; max-width: 900px; margin: 0 auto; height: 100%; overflow-y: auto; }
-.page-header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 24px; }
-.page-header h1 { font-size: 22px; font-weight: 700; color: var(--text-primary); margin: 0 0 4px; }
-.page-header p { font-size: 13px; color: var(--text-muted); margin: 0; }
+.model-config { width: 100%; box-sizing: border-box; }
 
 .state-box { text-align: center; padding: 60px 20px; color: var(--text-muted); display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .state-box--empty { padding: 72px 20px; }
@@ -384,15 +749,31 @@ onMounted(() => {
 .state-box__title { font-size: 16px; font-weight: 600; color: var(--text-primary); }
 .state-box__desc { font-size: 13px; margin-bottom: 8px; }
 
-.config-list { display: flex; flex-direction: column; gap: 12px; }
 .config-card {
   background: var(--bg-surface); border: 1px solid var(--border-light);
-  border-radius: var(--radius-lg); padding: 16px 18px;
+  border-radius: var(--radius-lg); padding: 14px 16px;
   animation: fadeInUp 0.35s var(--ease-out) both;
-  transition: border-color 0.2s, box-shadow 0.2s;
+  transition: border-color 0.2s, box-shadow 0.2s, transform 0.2s;
+  cursor: pointer;
+  height: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+.config-card--compact {
+  padding: 12px 14px;
+}
+.config-card--compact .config-card__actions {
+  display: none;
 }
 .config-card:hover { border-color: var(--border); box-shadow: var(--shadow-sm); }
-.config-card__main { display: flex; gap: 14px; align-items: flex-start; }
+.config-card--selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent-soft), var(--shadow-sm);
+}
+.config-card--compact { padding: 12px 14px; }
+.config-card__main { display: flex; gap: 12px; align-items: flex-start; }
 .config-card__icon {
   width: 40px; height: 40px; border-radius: var(--radius-md);
   display: flex; align-items: center; justify-content: center;
@@ -401,20 +782,76 @@ onMounted(() => {
 .config-card__icon--openai { background: linear-gradient(135deg, #10a37f, #1a7f64); }
 .config-card__icon--anthropic { background: linear-gradient(135deg, #d97706, #ea580c); }
 .config-card__body { flex: 1; min-width: 0; }
-.config-card__head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.config-card__head { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
 .config-card__name { font-size: 15px; font-weight: 600; color: var(--text-primary); }
+.config-card__badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .config-card__badge {
   font-size: 10px; font-weight: 600; padding: 2px 8px;
   border-radius: var(--radius-full); background: var(--accent-soft); color: var(--accent);
 }
-.config-card__badge--default {
-  background: rgba(var(--success-rgb), 0.18); color: var(--success);
+.config-card__badge--default { background: rgba(var(--success-rgb), 0.18); color: var(--success); }
+.config-card__model { font-size: 13px; color: var(--text-secondary); font-family: var(--font-mono); margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.config-card__actions { display: flex; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border-light); }
+
+.detail-panel {
+  position: sticky; top: 0;
+  background: var(--bg-surface); border: 1px solid rgba(var(--border-rgb), 0.38);
+  border-radius: var(--radius-lg); box-shadow: var(--shadow-md), var(--highlight-top);
+  max-height: calc(100dvh - 88px); overflow: hidden;
+  display: flex; flex-direction: column;
 }
-.config-card__model { font-size: 13px; color: var(--text-secondary); font-family: var(--font-mono); margin-bottom: 2px; }
-.config-card__url { font-size: 12px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.config-card__key { font-size: 11px; color: var(--text-muted); margin-top: 4px; font-family: var(--font-mono); }
-.config-card__actions { display: flex; gap: 6px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-light); }
-.config-card__test-result { margin-top: 10px; font-size: 12px; padding: 8px 12px; border-radius: var(--radius-sm); }
+.detail-panel__close {
+  position: absolute; top: 12px; right: 12px; z-index: 2;
+  background: rgba(0,0,0,0.35); border: none; border-radius: 8px;
+  width: 32px; height: 32px; display: flex; align-items: center; justify-content: center;
+  cursor: pointer; color: #fff;
+}
+.detail-panel__hero { height: 88px; position: relative; flex-shrink: 0; }
+.detail-panel__icon {
+  position: absolute; left: 24px; bottom: -24px;
+  width: 64px; height: 64px; border-radius: var(--radius-md);
+  display: flex; align-items: center; justify-content: center;
+  font-weight: 800; font-size: 24px; color: #fff;
+  border: 3px solid var(--bg-surface); box-shadow: var(--shadow-md);
+}
+.detail-panel__icon--openai { background: linear-gradient(135deg, #10a37f, #1a7f64); }
+.detail-panel__icon--anthropic { background: linear-gradient(135deg, #d97706, #ea580c); }
+.detail-panel__body { flex: 1; min-height: 0; overflow-y: auto; padding: 36px 24px 16px; }
+.detail-panel__head {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  margin-bottom: 12px;
+}
+.detail-panel__head-main { min-width: 0; flex: 1; }
+.detail-panel__edit { flex-shrink: 0; margin-top: 2px; }
+.detail-panel__title { margin: 0 0 4px; font-size: 20px; font-weight: 700; color: var(--text-primary); }
+.detail-panel__subtitle { margin: 0; font-size: 13px; color: var(--text-muted); }
+.detail-panel__chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 20px; }
+.detail-block { margin-bottom: 18px; }
+.detail-block h4 {
+  margin: 0 0 8px; font-size: 11px; font-weight: 600;
+  color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.06em;
+}
+.detail-block p { margin: 0; font-size: 14px; color: var(--text-secondary); line-height: 1.65; }
+.detail-block__mono {
+  font-family: var(--font-mono); font-size: 12px;
+  background: var(--bg-elevated); border-radius: var(--radius-sm);
+  padding: 10px 12px; word-break: break-all;
+  border: 1px solid var(--border-light);
+}
+.detail-block__mono--break { white-space: pre-wrap; word-break: break-word; }
+.chip {
+  font-size: 12px; padding: 4px 10px; border-radius: var(--radius-full);
+  background: var(--glass); color: var(--text-secondary); border: 1px solid var(--border-light);
+}
+.chip--accent { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+.detail-panel__footer {
+  flex-shrink: 0; display: flex; flex-wrap: wrap; gap: 8px;
+  padding: 14px 20px; border-top: 1px solid var(--border-light); background: var(--bg-primary);
+}
+.detail-enter-active { animation: detail-in 0.4s cubic-bezier(0.34, 1.56, 0.64, 1); }
+.detail-leave-active { animation: detail-out 0.22s ease; }
+@keyframes detail-in { from { opacity: 0; transform: translateX(24px); } to { opacity: 1; transform: translateX(0); } }
+@keyframes detail-out { to { opacity: 0; transform: translateX(12px); } }
 
 .test-ok { background: rgba(var(--success-rgb), 0.12); color: var(--success); border: 1px solid rgba(var(--success-rgb), 0.25); }
 .test-fail { background: rgba(var(--error-rgb), 0.1); color: var(--error); border: 1px solid rgba(var(--error-rgb), 0.25); }
@@ -424,6 +861,27 @@ onMounted(() => {
   padding: 10px 14px; border-radius: var(--radius-sm);
   font-size: 13px; margin-bottom: 4px;
 }
+.test-template {
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  padding: 12px;
+  margin-bottom: 14px;
+}
+.test-template--inline { background: var(--bg-surface); margin-bottom: 0; }
+.test-template__head { display: flex; flex-direction: column; gap: 3px; margin-bottom: 10px; }
+.test-template__head strong { font-size: 13px; color: var(--text-primary); }
+.test-template__head span { font-size: 12px; color: var(--text-muted); }
+.test-output {
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  padding: 10px 12px;
+  margin-top: 8px;
+}
+.test-output label { display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 4px; }
+.test-output p { margin: 0; white-space: pre-wrap; word-break: break-word; }
+.test-audio { width: 100%; margin-top: 8px; }
 
 .btn-test { display: inline-flex; align-items: center; gap: 5px; }
 .btn-test-form { display: inline-flex; align-items: center; gap: 6px; }
@@ -433,14 +891,21 @@ onMounted(() => {
 @keyframes spin { to { transform: rotate(360deg); } }
 
 .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.5); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; z-index: 1000; }
-.modal { background: var(--bg-surface); border: 1px solid var(--border-light); border-radius: var(--radius-lg); padding: 24px; box-shadow: var(--shadow-lg); animation: modalIn 0.25s var(--ease-spring); }
+.modal { background: var(--bg-surface); border: 1px solid var(--border-light); border-radius: var(--radius-lg); padding: 24px; box-shadow: var(--shadow-float), var(--highlight-top); animation: modalIn 0.25s var(--ease-spring); }
 @keyframes modalIn { from { opacity: 0; transform: scale(0.95) translateY(10px); } to { opacity: 1; transform: scale(1) translateY(0); } }
 .form-modal { width: 480px; max-width: 92vw; max-height: 88vh; overflow-y: auto; }
 .form-group { margin-bottom: 14px; }
 .form-group label { display: block; font-size: 13px; color: var(--text-secondary); margin-bottom: 4px; font-weight: 500; }
 .req { color: var(--error); }
-.form-group input, .form-group select { width: 100%; padding: 8px 12px; border: 1px solid var(--border-light); border-radius: var(--radius-sm); background: var(--bg-elevated); color: var(--text-primary); font-size: 14px; outline: none; box-sizing: border-box; }
-.form-group input:focus, .form-group select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.form-group input, .form-group select, .form-group textarea { width: 100%; padding: 8px 12px; border: 1px solid var(--border-light); border-radius: var(--radius-sm); background: var(--bg-elevated); color: var(--text-primary); font-size: 14px; outline: none; box-sizing: border-box; }
+.form-group textarea { resize: vertical; line-height: 1.5; font-family: inherit; }
+.form-group input:focus, .form-group select:focus, .form-group textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.combobox-input {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  padding-right: 30px;
+}
 .field-hint { font-size: 11px; color: var(--text-muted); margin-top: 4px; line-height: 1.5; }
 .form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 .form-actions--split { justify-content: space-between; align-items: center; }

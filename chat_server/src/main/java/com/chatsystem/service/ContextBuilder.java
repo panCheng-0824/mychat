@@ -78,14 +78,32 @@ public class ContextBuilder {
      */
     public Map<String, Object> buildContext(String groupId, String userMessage, int k,
                                             String userId, String mentionTarget) {
+        return buildContext(groupId, userMessage, k, userId, mentionTarget, null, null);
+    }
+
+    /**
+     * 构建群聊/私聊上下文（完整版）
+     *
+     * @param senderName 用户发送者显示名（透传 Agent 防自问自答）
+     * @param runId      本次执行 ID（与 SSE stream_id 对齐，用于 checkpoint 隔离）
+     */
+    public Map<String, Object> buildContext(String groupId, String userMessage, int k,
+                                            String userId, String mentionTarget,
+                                            String senderName, String runId) {
         String traceId = MDC.get("traceId");
-        log.info("[{}] 开始组装群聊上下文: group_id={}, window_size={}, userId={}, mentionTarget={}",
-                traceId, groupId, k, userId, mentionTarget);
+        log.info("[{}] 开始组装上下文: group_id={}, window_size={}, userId={}, mentionTarget={}, run_id={}, sender_name={}",
+                traceId, groupId, k, userId, mentionTarget, runId, senderName);
 
         Map<String, Object> context = new LinkedHashMap<>();
 
         // 步骤 1：群聊基本信息
         Map<String, Object> groupContext = queryGroupContext(groupId);
+        String chatType = String.valueOf(groupContext.getOrDefault("chat_type", "group"));
+        // 兜底：旧数据无 chat_type 时用 topic 推断
+        if (!"private".equals(chatType) && !"group".equals(chatType)) {
+            String topic = String.valueOf(groupContext.getOrDefault("topic", ""));
+            chatType = "自由对话".equals(topic) ? "private" : "group";
+        }
 
         // 步骤 2：历史消息（Redis 优先，SQLite 降级）
         List<Map<String, Object>> groupHistory = queryRecentMessagesFromRedis(groupId, k);
@@ -109,8 +127,15 @@ public class ContextBuilder {
         Map<String, Object> defaultModel = queryDefaultModel(userId);
 
         // 步骤 6：拼装最终上下文
+        // run_id：一次用户消息对应一次 Agent 执行；checkpoint 必须用 run_id 而不是 groupId
+        String resolvedRunId = (runId != null && !runId.isBlank())
+                ? runId
+                : "run_" + java.util.UUID.randomUUID().toString().substring(0, 8);
         context.put("thread_id", groupId);
+        context.put("run_id", resolvedRunId);
+        context.put("chat_type", chatType);
         context.put("session_id", userId != null ? userId : "");
+        context.put("sender_name", senderName != null ? senderName : "");
         context.put("group_context", groupContext);
         context.put("agents", agents);
         context.put("default_model", defaultModel);
@@ -132,14 +157,15 @@ public class ContextBuilder {
             try {
                 String contextJson = objectMapper.writerWithDefaultPrettyPrinter()
                         .writeValueAsString(context);
-                log.debug("[{}] 群聊上下文组装完成:\n{}", traceId, contextJson);
+                log.debug("[{}] 上下文组装完成:\n{}", traceId, contextJson);
             } catch (JsonProcessingException e) {
-                log.debug("[{}] 群聊上下文组装完成（JSON 序列化失败: {}）", traceId, e.getMessage());
+                log.debug("[{}] 上下文组装完成（JSON 序列化失败: {}）", traceId, e.getMessage());
             }
         }
 
-        log.info("[{}] 群聊上下文组装完成: group_id={}, group_history={}, private_history={}, agent_count={}",
-                traceId, groupId, groupHistory.size(), privateHistory.size(), agents.size());
+        log.info("[{}] 上下文组装完成: group_id={}, chat_type={}, run_id={}, group_history={}, private_history={}, agent_count={}, sender_name={}",
+                traceId, groupId, chatType, resolvedRunId, groupHistory.size(), privateHistory.size(),
+                agents.size(), senderName);
         return context;
     }
 
@@ -149,33 +175,44 @@ public class ContextBuilder {
 
     private Map<String, Object> queryGroupContext(String groupId) {
         try {
-            String sql = "SELECT name, topic, scenario, max_parallel_responders, history_message_limit FROM groups WHERE group_id = ?";
+            String sql = "SELECT name, topic, scenario, chat_type, max_parallel_responders, history_message_limit FROM groups WHERE group_id = ?";
             List<Map<String, Object>> rows = jdbcTemplate.queryForList(sql, groupId);
             if (rows.isEmpty()) {
                 log.warn("未找到群聊记录: group_id={}", groupId);
                 Map<String, Object> empty = new LinkedHashMap<>();
+                empty.put("group_id", groupId);
                 empty.put("name", "");
                 empty.put("topic", "");
                 empty.put("scenario", "");
+                empty.put("chat_type", "group");
                 empty.put("max_parallel_responders", 3);
                 empty.put("history_message_limit", 10);
                 return empty;
             }
             Map<String, Object> row = rows.get(0);
             Map<String, Object> result = new LinkedHashMap<>();
+            result.put("group_id", groupId);
             result.put("name", row.getOrDefault("name", ""));
             result.put("topic", row.getOrDefault("topic", ""));
             result.put("scenario", row.getOrDefault("scenario", ""));
-            // FP17：群聊配置参数，确保数值类型正确
+            Object chatTypeObj = row.get("chat_type");
+            String chatType = chatTypeObj != null ? chatTypeObj.toString() : "";
+            if (chatType.isBlank()) {
+                // 兜底：旧数据无 chat_type 时用 topic 推断
+                chatType = "自由对话".equals(String.valueOf(row.getOrDefault("topic", ""))) ? "private" : "group";
+            }
+            result.put("chat_type", chatType);
             result.put("max_parallel_responders", row.get("max_parallel_responders") instanceof Number n ? n.intValue() : 3);
             result.put("history_message_limit", row.get("history_message_limit") instanceof Number n ? n.intValue() : 10);
             return result;
         } catch (Exception e) {
             log.error("查询群聊基本信息失败: group_id={}, error={}", groupId, e.getMessage(), e);
             Map<String, Object> empty = new LinkedHashMap<>();
+            empty.put("group_id", groupId);
             empty.put("name", "");
             empty.put("topic", "");
             empty.put("scenario", "");
+            empty.put("chat_type", "group");
             empty.put("max_parallel_responders", 3);
             empty.put("history_message_limit", 10);
             return empty;
@@ -296,12 +333,9 @@ public class ContextBuilder {
      * 查询默认全局模型配置。
      * 若未设置默认模型，返回空 Map（chat_agent 回退到环境变量）。
      */
-    private Map<String, Object> queryDefaultModel(String sessionId) {
+    private Map<String, Object> queryDefaultModel(String ignoredUserId) {
         try {
-            if (sessionId == null || sessionId.isBlank()) {
-                return Map.of();
-            }
-            Optional<ModelConfig> opt = modelConfigRepository.findDefault(sessionId);
+            Optional<ModelConfig> opt = modelConfigRepository.findDefault();
             if (opt.isPresent()) {
                 ModelConfig mc = opt.get();
                 Map<String, Object> result = new LinkedHashMap<>();
@@ -313,7 +347,7 @@ public class ContextBuilder {
                 return result;
             }
         } catch (Exception e) {
-            log.warn("查询默认模型配置失败: session_id={}, error={}", sessionId, e.getMessage());
+            log.warn("查询默认模型配置失败: error={}", e.getMessage());
         }
         return Map.of();
     }
@@ -322,9 +356,11 @@ public class ContextBuilder {
         try {
             String sql = "SELECT a.name, a.system_prompt, a.tags, " +
                     "a.nickname, a.gender, a.personality, a.hobbies, a.birth_date, a.avatar, " +
-                    "a.model_config_id " +
+                    "a.model_config_id, a.asr_model_config_id, a.tts_model_config_id, a.tts_speaker, " +
+                    "a.avatar_engine, a.digital_human_id, dh.avatar_name AS liteavatar_name " +
                     "FROM group_members gm " +
                     "JOIN agents a ON gm.agent_id = a.id " +
+                    "LEFT JOIN digital_humans dh ON dh.id = a.digital_human_id " +
                     "WHERE gm.group_id = ? AND (a.char_type IS NULL OR a.char_type = 'AI' OR a.char_type = '') " +
                     "ORDER BY gm.is_host DESC, a.name ASC";
             List<Map<String, Object>> rows = jdbcTemplate.queryForList(sql, groupId);
@@ -352,24 +388,25 @@ public class ContextBuilder {
                 agent.put("birth_date", row.getOrDefault("birth_date", ""));
                 agent.put("avatar", row.getOrDefault("avatar", ""));
 
-                // 绑定角色专属模型配置
-                Object modelConfigIdObj = row.get("model_config_id");
-                if (modelConfigIdObj != null) {
-                    try {
-                        Long modelConfigId = ((Number) modelConfigIdObj).longValue();
-                        Optional<ModelConfig> mcOpt = modelConfigRepository.findById(modelConfigId);
-                        if (mcOpt.isPresent()) {
-                            ModelConfig mc = mcOpt.get();
-                            agent.put("llm_model", mc.getModel());
-                            agent.put("llm_base_url", mc.getBaseUrl());
-                            agent.put("llm_api_key", mc.getApiKey());
-                            agent.put("llm_provider", mc.getProvider() != null ? mc.getProvider() : "openai");
-                            log.debug("角色 {} 绑定模型配置: provider={}, model={}, base_url={}",
-                                    agent.get("name"), mc.getProvider(), mc.getModel(), mc.getBaseUrl());
-                        }
-                    } catch (Exception e) {
-                        log.warn("读取角色 {} 的模型配置失败，将使用全局默认: {}", agent.get("name"), e.getMessage());
-                    }
+                // 绑定角色专属 text 模型配置
+                attachBoundModel(agent, row.get("model_config_id"), "llm");
+                attachBoundModel(agent, row.get("asr_model_config_id"), "asr");
+                attachBoundModel(agent, row.get("tts_model_config_id"), "tts");
+                String agentTtsSpeaker = row.get("tts_speaker") != null ? row.get("tts_speaker").toString().trim() : "";
+                if (!agentTtsSpeaker.isEmpty()) {
+                    agent.put("tts_speaker", agentTtsSpeaker);
+                }
+
+                String avatarEngine = row.get("avatar_engine") != null ? row.get("avatar_engine").toString().trim() : "live2d";
+                if (avatarEngine.isEmpty()) avatarEngine = "live2d";
+                agent.put("avatar_engine", avatarEngine);
+                String digitalHumanId = row.get("digital_human_id") != null ? row.get("digital_human_id").toString().trim() : "";
+                if (!digitalHumanId.isEmpty()) {
+                    agent.put("digital_human_id", digitalHumanId);
+                }
+                Object liteavatarName = row.get("liteavatar_name");
+                if (liteavatarName != null && !liteavatarName.toString().isBlank()) {
+                    agent.put("liteavatar_name", liteavatarName.toString().trim());
                 }
 
                 agents.add(agent);
@@ -378,6 +415,40 @@ public class ContextBuilder {
         } catch (Exception e) {
             log.error("查询参与角色失败: group_id={}, error={}", groupId, e.getMessage(), e);
             return Collections.emptyList();
+        }
+    }
+
+    private void attachBoundModel(Map<String, Object> agent, Object modelConfigIdObj, String prefix) {
+        if (modelConfigIdObj == null) {
+            return;
+        }
+        try {
+            Long modelConfigId = ((Number) modelConfigIdObj).longValue();
+            Optional<ModelConfig> mcOpt = modelConfigRepository.findById(modelConfigId);
+            if (mcOpt.isPresent()) {
+                ModelConfig mc = mcOpt.get();
+                agent.put(prefix + "_model", mc.getModel());
+                agent.put(prefix + "_base_url", mc.getBaseUrl());
+                agent.put(prefix + "_api_key", mc.getApiKey());
+                agent.put(prefix + "_provider", mc.getProvider() != null ? mc.getProvider() : "openai");
+                if ("tts".equals(prefix)) {
+                    String modelSpeaker = mc.getTtsSpeaker() != null ? mc.getTtsSpeaker().trim() : "";
+                    if (!modelSpeaker.isEmpty()) {
+                        agent.put("tts_model_speaker", modelSpeaker);
+                    }
+                    String options = mc.getTtsSpeakerOptions() != null ? mc.getTtsSpeakerOptions().trim() : "";
+                    if (!options.isEmpty()) {
+                        agent.put("tts_speaker_options", options);
+                    }
+                    if (!agent.containsKey("tts_speaker") && !modelSpeaker.isEmpty()) {
+                        agent.put("tts_speaker", modelSpeaker);
+                    }
+                }
+                log.debug("角色 {} 绑定 {} 模型: provider={}, model={}",
+                        agent.get("name"), prefix, mc.getProvider(), mc.getModel());
+            }
+        } catch (Exception e) {
+            log.warn("读取角色 {} 的 {} 模型配置失败: {}", agent.get("name"), prefix, e.getMessage());
         }
     }
 }

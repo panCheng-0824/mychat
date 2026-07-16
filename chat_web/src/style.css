@@ -65,8 +65,12 @@
 
   --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.3);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4);
-  --shadow-lg: 0 8px 30px rgba(0, 0, 0, 0.5);
+  --shadow-lg: 0 8px 30px rgba(0, 0, 0, 0.5), 0 0 32px rgba(124, 92, 252, 0.07);
   --shadow-glow: 0 0 20px rgba(124, 92, 252, 0.25);
+  /* 浮层复合阴影：深景深 + 彩色光晕，让卡片"浮在空间里" */
+  --shadow-float: 0 16px 48px rgba(0, 0, 0, 0.55), 0 0 48px rgba(124, 92, 252, 0.10);
+  /* 顶部内高光：模拟受光的玻璃上缘，增强材质感 */
+  --highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 /* ============================================================
@@ -126,8 +130,12 @@
 
   --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.05);
   --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.07);
-  --shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.10);
+  --shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.10), 0 0 32px rgba(68, 104, 240, 0.06);
   --shadow-glow: 0 0 20px rgba(68, 104, 240, 0.18);
+  /* 浮层复合阴影：浅色主题用更轻的景深 + 彩色微光 */
+  --shadow-float: 0 16px 48px rgba(0, 0, 0, 0.14), 0 0 48px rgba(68, 104, 240, 0.08);
+  /* 顶部内高光：浅色用近白高光勾出上缘 */
+  --highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.7);
 }
 
 /* ============================================================
@@ -187,8 +195,11 @@
 
   --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.4);
   --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.5);
-  --shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.6);
+  --shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.6), 0 0 32px rgba(240, 140, 60, 0.07);
   --shadow-glow: 0 0 20px rgba(240, 140, 60, 0.22);
+  /* 浮层复合阴影：暖色景深 + 琥珀光晕 */
+  --shadow-float: 0 16px 48px rgba(0, 0, 0, 0.6), 0 0 48px rgba(240, 140, 60, 0.10);
+  --highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 
 /* ============================================================
@@ -248,8 +259,11 @@
 
   --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
   --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.45);
-  --shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.55);
+  --shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.55), 0 0 32px rgba(90, 171, 122, 0.07);
   --shadow-glow: 0 0 20px rgba(90, 171, 122, 0.22);
+  /* 浮层复合阴影：景深 + 森绿光晕 */
+  --shadow-float: 0 16px 48px rgba(0, 0, 0, 0.55), 0 0 48px rgba(90, 171, 122, 0.10);
+  --highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 
 /* ============================================================
@@ -268,6 +282,52 @@
 
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  /* ---- 字号阶梯（拉开层级，制造视觉落差）----
+     正文区间保持紧凑易读，标题区间放大并收紧字距，营造"主角感" */
+  --fs-xs: 11px;
+  --fs-sm: 12.5px;
+  --fs-base: 14px;
+  --fs-md: 15px;
+  --fs-lg: 17px;
+  --fs-xl: 20px;
+  --fs-2xl: 24px;
+  --fs-3xl: 30px;
+  --fs-display: 38px;
+
+  /* 标题字距：字号越大越收紧，排印更精致 */
+  --tracking-tight: -0.02em;
+  --tracking-snug: -0.01em;
+  --tracking-normal: 0.01em;
+  --tracking-wide: 0.06em;
+
+  /* 行高 */
+  --leading-tight: 1.2;
+  --leading-snug: 1.4;
+  --leading-normal: 1.65;
+
+  /* ---- 字重 ---- */
+  --fw-normal: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --fw-bold: 700;
+  --fw-black: 800;
+
+  /* ---- 间距节奏（统一留白尺度，制造呼吸感）---- */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* 应用外壳：侧栏与主内容之间的呼吸感 */
+  --shell-pad: 10px;
+  --shell-gap: 10px;
+  --shell-radius: 18px;
 
   font-family: var(--font-sans);
   font-size: 14px;
@@ -304,7 +364,7 @@ body {
    主题切换过渡
    ============================================================ */
 html, body, #app, #app-layout,
-.sidebar, .main-area, .group-sidebar, .chat-main, .chat-topbar,
+.sidebar, .main-area, .main-shell, .group-sidebar, .chat-main, .chat-topbar,
 .card, .modal, .agent-card, .chat-input,
 input, textarea, button, select,
 .nav-item, .group-item, .msg-bubble,

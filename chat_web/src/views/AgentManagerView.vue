@@ -1,5 +1,5 @@
 <template>
-  <div class="agent-manager">
+  <div class="agent-manager page-shell">
     <header class="page-header">
       <div>
         <h1>角色管理</h1>
@@ -12,15 +12,28 @@
       <span class="empty-icon">🎭</span><p>暂无角色</p>
       <span>点击「新建角色」创建你的第一个 AI 角色</span>
     </div>
-    <div v-else class="agent-layout">
-      <div class="agent-list" :class="{ 'agent-list--shrunk': selectedAgent }">
+    <div v-else>
+      <FilterTabs v-model="genderTab" :tabs="genderTabs" />
+      <div v-if="!filteredAgents.length" class="filter-empty">该分类下暂无角色</div>
+      <div v-else class="split-layout" :class="{ 'split-layout--detail-open': selectedAgent }">
+      <div
+        class="split-layout__list card-area"
+        :class="{ 'card-area--narrow': !!selectedAgent }"
+      >
+        <div class="card-grid">
         <CharacterCard
-          v-for="(a, i) in agents" :key="a.id"
+          v-for="(a, i) in filteredAgents" :key="a.id"
           :name="a.name" :nickname="a.nickname" :avatar="a.avatar"
           :gender="a.gender" :birthDate="a.birthDate"
           :tags="a.tags" :hobbies="a.hobbies" :personality="a.personality"
-          class="card-stagger"
-          :style="{ animationDelay: i * 0.05 + 's' }" @click="selectAgent(a)"
+          :selected="selectedAgent?.id === a.id"
+          :subtitle="a.nickname ? a.name : undefined"
+          :meta="modelLabel(a.modelConfigId)"
+          :compact="!!selectedAgent"
+          :grid="!selectedAgent"
+          :class="['card-stagger', { visible: cardsVisible }]"
+          :style="{ animationDelay: cardsVisible ? i * 0.05 + 's' : '0s' }"
+          @click="selectAgent(a)"
         >
           <template #actions>
             <button class="btn-ghost btn-ghost--primary btn-sm" @click.stop="startChat(a)">对话</button>
@@ -28,37 +41,80 @@
             <button class="btn-ghost btn-ghost--danger btn-sm" @click.stop="confirmDelete(a)">删除</button>
           </template>
         </CharacterCard>
+        </div>
       </div>
 
-      <!-- L3 详情面板：弹簧滑入 -->
       <Transition name="detail">
-        <aside v-if="selectedAgent" class="agent-detail">
-          <button class="agent-detail__close" @click="selectedAgent = null">
+        <aside v-if="selectedAgent" class="detail-panel split-layout__detail">
+          <button class="detail-panel__close" @click="selectedAgent = null" aria-label="关闭">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
           </button>
-          <div class="agent-detail__card">
-            <div class="agent-detail__avatar">
+
+          <div class="detail-panel__hero" :style="{ background: heroGradient(selectedAgent.name || '?') }">
+            <div class="detail-panel__avatar">
               <img v-if="selectedAgent.avatar" :src="selectedAgent.avatar" :alt="selectedAgent.name" />
-              <span v-else>{{ selectedAgent.name.charAt(0) }}</span>
+              <span v-else>{{ (selectedAgent.name || '?').charAt(0) }}</span>
             </div>
-            <h2 class="agent-detail__name">{{ selectedAgent.nickname || selectedAgent.name }}</h2>
-            <p class="agent-detail__role">{{ selectedAgent.name }}</p>
-            <div class="agent-detail__meta" v-if="selectedAgent.gender || selectedAgent.birthDate">
-              <span v-if="selectedAgent.gender">{{ selectedAgent.gender }}</span>
-              <span v-if="selectedAgent.birthDate">{{ selectedAgent.birthDate }}</span>
+          </div>
+
+          <div class="detail-panel__body">
+            <h2 class="detail-panel__title">{{ selectedAgent.nickname || selectedAgent.name }}</h2>
+            <p v-if="selectedAgent.nickname" class="detail-panel__subtitle">角色名：{{ selectedAgent.name }}</p>
+
+            <div class="detail-panel__chips">
+              <span v-if="selectedAgent.gender" class="chip">{{ selectedAgent.gender }}</span>
+              <span v-if="selectedAgent.birthDate" class="chip">{{ selectedAgent.birthDate }}</span>
+              <span v-if="avatarEngineLabel(selectedAgent)" class="chip chip--live2d">{{ avatarEngineLabel(selectedAgent) }}</span>
             </div>
-            <div class="agent-detail__section" v-if="selectedAgent.personality">
-              <h4>性格</h4><p>{{ selectedAgent.personality }}</p>
+
+            <div class="detail-block">
+              <h4>模型绑定</h4>
+              <p><strong>文本</strong>：{{ modelDetailText(selectedAgent.modelConfigId) }}</p>
+              <p><strong>语音识别</strong>：{{ voiceModelDetailText(selectedAgent.asrModelConfigId, 'asr') }}</p>
+              <p><strong>语音合成</strong>：{{ voiceModelDetailText(selectedAgent.ttsModelConfigId, 'tts') }}</p>
+              <p v-if="selectedAgent.ttsModelConfigId && selectedAgent.ttsSpeaker">
+                <strong>TTS Speaker</strong>：{{ selectedAgent.ttsSpeaker }}
+              </p>
             </div>
-            <div class="agent-detail__section" v-if="selectedAgent.systemPrompt">
-              <h4>系统提示词</h4><p>{{ selectedAgent.systemPrompt }}</p>
+
+            <div class="detail-block">
+              <h4>数字人</h4>
+              <p>{{ avatarBindingLabel(selectedAgent) }}</p>
             </div>
-            <div class="agent-detail__tags" v-if="selectedAgent.tags?.length">
-              <span v-for="t in (typeof selectedAgent.tags === 'string' ? (selectedAgent.tags as string).split(',').filter(Boolean) : selectedAgent.tags)" :key="t" class="tag">{{ t }}</span>
+
+            <div v-if="selectedAgent.personality" class="detail-block">
+              <h4>性格</h4>
+              <p>{{ selectedAgent.personality }}</p>
             </div>
+
+            <div v-if="selectedAgent.systemPrompt" class="detail-block">
+              <h4>系统提示词</h4>
+              <p class="detail-block__mono">{{ selectedAgent.systemPrompt }}</p>
+            </div>
+
+            <div v-if="selectedAgent.tags?.length" class="detail-block">
+              <h4>能力标签</h4>
+              <div class="detail-tags">
+                <span v-for="t in selectedAgent.tags" :key="t" class="chip chip--tag">{{ t }}</span>
+              </div>
+            </div>
+
+            <div v-if="selectedAgent.hobbies?.length" class="detail-block">
+              <h4>爱好</h4>
+              <div class="detail-tags">
+                <span v-for="h in selectedAgent.hobbies" :key="h" class="chip chip--hobby">{{ h }}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="detail-panel__footer">
+            <button class="btn-primary btn-sm" @click="startChat(selectedAgent)">开始对话</button>
+            <button class="btn-ghost btn-sm" @click="openEditForm(selectedAgent)">编辑</button>
+            <button class="btn-ghost btn-ghost--danger btn-sm" @click="confirmDelete(selectedAgent)">删除</button>
           </div>
         </aside>
       </Transition>
+      </div>
     </div>
 
     <!-- 新建/编辑弹窗 -->
@@ -77,12 +133,57 @@
             <div class="form-group flex-1"><label>出生日期</label><input type="date" v-model="form.birth_date" /></div>
           </div>
           <div class="form-group">
-            <label>绑定模型</label>
+            <label>文本模型（LLM）</label>
             <select v-model="form.model_config_id">
               <option :value="null">使用系统默认</option>
-              <option v-for="m in modelConfigs" :key="m.id" :value="m.id">{{ m.name }} ({{ m.model }})</option>
+              <option v-for="m in textModelConfigs" :key="m.id" :value="m.id">{{ m.name }} ({{ m.model }})</option>
             </select>
-            <p v-if="!modelConfigs.length" class="field-hint">暂无模型配置，请先在「模型」页面添加</p>
+            <p v-if="!textModelConfigs.length" class="field-hint">暂无 text 类型模型，请先在「模型」页面添加</p>
+            <p v-else class="field-hint">留空则使用全局默认 text 模型</p>
+          </div>
+          <div class="form-group">
+            <label>语音识别模型（ASR）</label>
+            <select v-model="form.asr_model_config_id">
+              <option :value="null">不绑定</option>
+              <option v-for="m in asrModelConfigs" :key="m.id" :value="m.id">{{ m.name }} ({{ m.model }})</option>
+            </select>
+            <p v-if="!asrModelConfigs.length" class="field-hint">暂无 asr 类型模型，请先在「模型」页面添加</p>
+          </div>
+          <div class="form-group">
+            <label>语音合成模型（TTS）</label>
+            <select v-model="form.tts_model_config_id">
+              <option :value="null">不绑定</option>
+              <option v-for="m in ttsModelConfigs" :key="m.id" :value="m.id">{{ m.name }} ({{ m.model }})</option>
+            </select>
+            <p v-if="!ttsModelConfigs.length" class="field-hint">暂无 tts 类型模型，请先在「模型」页面添加</p>
+          </div>
+          <div v-if="form.tts_model_config_id && formTtsSpeakerOptions.length" class="form-group">
+            <label>TTS Speaker <span class="req">*</span></label>
+            <select v-model="form.tts_speaker">
+              <option v-for="s in formTtsSpeakerOptions" :key="s" :value="s">{{ s }}</option>
+            </select>
+            <p class="field-hint">选项来自所选 TTS 模型的 Speaker 配置</p>
+          </div>
+          <div class="form-group">
+            <label>数字人引擎</label>
+            <select v-model="form.avatar_engine">
+              <option value="live2d">Live2D（Cubism 内置）</option>
+              <option value="liteavatar">LiteAvatar（已配置数字人）</option>
+            </select>
+          </div>
+          <div v-if="form.avatar_engine === 'live2d'" class="form-group">
+            <label>Live2D 模型</label>
+            <select v-model="form.live2d_model">
+              <option value="">按性别自动选择</option>
+              <option v-for="m in live2dModels" :key="m.id" :value="m.id">{{ m.label }}</option>
+            </select>
+            <p class="field-hint">自由对话舞台卡片翻转后展示；留空则按性别匹配 Cubism 示例模型</p>
+          </div>
+          <div v-else class="form-group">
+            <label>绑定数字人 <span class="req">*</span></label>
+            <DigitalHumanPicker v-model="form.digital_human_id" :items="digitalHumans" />
+            <p v-if="!digitalHumans.length" class="field-hint">暂无数字人，请先在「数字人」页面创建并下载资源</p>
+            <p v-else class="field-hint">需同时绑定 TTS 模型，用于 LiteAvatar 口型同步语音</p>
           </div>
           <div class="form-group">
             <label>系统提示词 <span class="req">*</span></label>
@@ -90,7 +191,11 @@
           </div>
           <div class="form-group"><label>性格描述</label><textarea v-model="form.personality" rows="2" placeholder="如：开朗外向，喜欢深入思考..." /></div>
           <div class="form-row">
-            <div class="form-group flex-1"><label>能力标签（逗号分隔）</label><input v-model="form.tags" placeholder="物理,量子力学" /></div>
+            <div class="form-group flex-1">
+              <label>能力标签（逗号分隔）</label>
+              <input v-model="form.tags" placeholder="物理,量子力学,联网" />
+              <p class="form-hint">含「联网 / search / web_search / 检索」时，用户说「查一下…」会触发联网搜索</p>
+            </div>
             <div class="form-group flex-1"><label>爱好（逗号分隔）</label><input v-model="form.hobbies" placeholder="阅读,钢琴" /></div>
           </div>
           <div class="form-group">
@@ -98,7 +203,9 @@
             <div class="avatar-upload">
               <div class="avatar-preview" :style="avatarPreviewStyle"><img v-if="form.avatar" :src="form.avatar" class="avatar-preview-img" /><span v-else class="avatar-preview-text">{{ form.name?.charAt(0) || '?' }}</span></div>
               <input type="file" accept="image/*" @change="handleAvatarUpload" ref="fileInput" style="display:none" />
-              <button type="button" class="btn-ghost btn-sm" @click="($refs.fileInput as HTMLInputElement)?.click()">上传图片</button>
+              <button type="button" class="btn-ghost btn-sm" :disabled="avatarUploading" @click="($refs.fileInput as HTMLInputElement)?.click()">
+                {{ avatarUploading ? '上传中...' : '上传图片' }}
+              </button>
               <span class="avatar-hint" v-if="form.avatar">已设置</span>
             </div>
             <input v-model="form.avatar" placeholder="或粘贴头像URL" style="margin-top:6px" />
@@ -124,29 +231,114 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from 'vue';
+import { ref, reactive, computed, onMounted, nextTick, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import client from '../api/client';
 import { useChatStore } from '../stores/chatStore';
 import CharacterCard from '../components/CharacterCard.vue';
-import type { Agent, ModelConfig } from '../types';
+import FilterTabs from '../components/FilterTabs.vue';
+import type { FilterTab } from '../components/FilterTabs.vue';
+import type { Agent, ModelConfig, DigitalHuman } from '../types';
 import { toast } from '../composables/useToast';
 import { useModal } from '../composables/useModal';
+import { avatarGradient } from '../utils/avatar';
+import { uploadAvatar } from '../api/uploadAvatar';
+import { LIVE2D_MODEL_OPTIONS, live2dModelLabel } from '../live2d/live2d.config';
+import { modelNameForAgent } from '../live2d/modelMap';
+import { parseSpeakerOptions } from '../utils/speakerOptions';
+import DigitalHumanPicker from '../components/DigitalHumanPicker.vue';
+
+const live2dModels = LIVE2D_MODEL_OPTIONS;
 
 const router = useRouter();
 const chatStore = useChatStore();
 const agents = ref<Agent[]>([]);
+const digitalHumans = ref<DigitalHuman[]>([]);
 const modelConfigs = ref<ModelConfig[]>([]);
+const textModelConfigs = computed(() =>
+  modelConfigs.value.filter(m => (m.modelType || 'text') === 'text'),
+);
+const asrModelConfigs = computed(() =>
+  modelConfigs.value.filter(m => m.modelType === 'asr'),
+);
+const ttsModelConfigs = computed(() =>
+  modelConfigs.value.filter(m => m.modelType === 'tts'),
+);
 const loading = ref(true);
 const submitting = ref(false);
+const avatarUploading = ref(false);
 const showForm = ref(false);
 const isEditing = ref(false);
 const editingAgentId = ref<number | null>(null);
 const showDeleteConfirm = ref(false);
 const deletingAgent = ref<Agent | null>(null);
-const selectedAgent = ref<Agent | null>(null);  // L3 详情面板
+const selectedAgent = ref<Agent | null>(null);
+const cardsVisible = ref(false);
+const genderTab = ref('all');
 
-const form = reactive({ name:'', nickname:'', gender:'', birth_date:'', system_prompt:'', personality:'', tags:'', hobbies:'', avatar:'', model_config_id: null as number | null });
+const genderTabs = computed<FilterTab[]>(() => {
+  const list = agents.value;
+  const count = (g: string) => list.filter(a => a.gender === g).length;
+  return [
+    { value: 'all', label: '全部', count: list.length },
+    { value: '男', label: '男', count: count('男') },
+    { value: '女', label: '女', count: count('女') },
+    { value: '其他', label: '其他', count: count('其他') },
+    { value: 'unset', label: '未设置', count: list.filter(a => !a.gender).length },
+  ];
+});
+
+const filteredAgents = computed(() => {
+  if (genderTab.value === 'all') return agents.value;
+  if (genderTab.value === 'unset') return agents.value.filter(a => !a.gender);
+  return agents.value.filter(a => a.gender === genderTab.value);
+});
+
+watch(genderTab, () => {
+  if (selectedAgent.value && !filteredAgents.value.some(a => a.id === selectedAgent.value!.id)) {
+    selectedAgent.value = null;
+  }
+});
+
+const form = reactive({
+  name: '', nickname: '', gender: '', birth_date: '', system_prompt: '', personality: '', tags: '', hobbies: '', avatar: '',
+  model_config_id: null as number | null,
+  asr_model_config_id: null as number | null,
+  tts_model_config_id: null as number | null,
+  tts_speaker: '',
+  live2d_model: '',
+  avatar_engine: 'live2d' as 'live2d' | 'liteavatar',
+  digital_human_id: '',
+});
+
+const formTtsModel = computed(() =>
+  ttsModelConfigs.value.find(m => m.id === form.tts_model_config_id) ?? null,
+);
+const formTtsSpeakerOptions = computed(() =>
+  parseSpeakerOptions(formTtsModel.value?.ttsSpeakerOptions),
+);
+
+function syncFormTtsSpeaker() {
+  const options = formTtsSpeakerOptions.value;
+  if (!form.tts_model_config_id || !options.length) {
+    form.tts_speaker = '';
+    return;
+  }
+  if (!options.includes(form.tts_speaker)) {
+    const modelDefault = formTtsModel.value?.ttsSpeaker || '';
+    form.tts_speaker = options.includes(modelDefault) ? modelDefault : options[0];
+  }
+}
+
+watch(() => form.tts_model_config_id, () => syncFormTtsSpeaker());
+
+watch(() => form.avatar_engine, (engine) => {
+  if (engine === 'live2d') {
+    form.digital_human_id = '';
+  } else {
+    form.live2d_model = '';
+  }
+});
 
 const avatarPreviewStyle = computed(() => {
   if (form.avatar) return { backgroundImage: `url(${form.avatar})`, backgroundSize: 'cover' };
@@ -155,49 +347,164 @@ const avatarPreviewStyle = computed(() => {
   return { background: `linear-gradient(135deg, ${g[h][0]}, ${g[h][1]})` };
 });
 
-function sid() { let s = localStorage.getItem('chat_session_id'); if (!s) { s = 'sid_' + Math.random().toString(36).substring(2, 10); localStorage.setItem('chat_session_id', s); } return s; }
-
 async function loadModelConfigs() {
   try {
-    const { data } = await client.get('/model-configs', { params: { session_id: sid() } });
+    const { data } = await client.get('/model-configs');
     modelConfigs.value = (data.data || []).map((c: Record<string, unknown>) => ({
       id: c.id as number,
       name: (c.name as string) || '',
       provider: ((c.provider as string) || 'openai') as 'openai' | 'anthropic',
       model: (c.model as string) || '',
       baseUrl: (c.baseUrl as string) || (c.base_url as string) || '',
+      modelType: (c.modelType as string) || (c.model_type as string) || 'text',
+      ttsSpeakerOptions: (c.ttsSpeakerOptions as string) || (c.tts_speaker_options as string) || '',
+      ttsSpeaker: (c.ttsSpeaker as string) || (c.tts_speaker as string) || '',
     }));
   } catch (e) { console.error('加载模型配置失败', e); }
 }
 
+async function loadDigitalHumans() {
+  try {
+    const { data } = await client.get('/digital-humans');
+    digitalHumans.value = (data.data || []).map((d: Record<string, unknown>) => ({
+      id: d.id as string,
+      code: (d.code as string) || '',
+      name: (d.name as string) || '',
+      previewUrl: (d.previewUrl as string) || (d.preview_url as string) || '',
+      preview_url: (d.previewUrl as string) || (d.preview_url as string) || '',
+      avatarName: (d.avatarName as string) || (d.avatar_name as string) || '',
+      avatar_name: (d.avatarName as string) || (d.avatar_name as string) || '',
+      resourceStatus: (d.resourceStatus as string) || (d.resource_status as string) || '',
+      resource_status: (d.resourceStatus as string) || (d.resource_status as string) || '',
+      online: (d.online as number) ?? (d.is_online ? 1 : 0),
+      isOnline: !!(d.isOnline ?? d.is_online ?? ((d.online as number) === 1)),
+      is_online: !!(d.isOnline ?? d.is_online ?? ((d.online as number) === 1)),
+    }));
+  } catch (e) {
+    console.error('加载数字人列表失败', e);
+  }
+}
+
 async function loadAgents() {
   loading.value = true;
-  try { const { data } = await client.get('/agents', { params: { session_id: sid(), char_type: 'AI' } }); agents.value = (data.data || []).map(normalizeAgent); }
-  catch (e) { console.error('加载角色失败', e); } finally { loading.value = false; }
+  try {
+    const { data } = await client.get('/agents', { params: { char_type: 'AI' } });
+    agents.value = (data.data || []).map(normalizeAgent);
+    await nextTick();
+    cardsVisible.value = true;
+  } catch (e) { console.error('加载角色失败', e); }
+  finally { loading.value = false; }
 }
 
 function normalizeAgent(a: any): Agent {
   return {
     ...a,
     modelConfigId: a.modelConfigId ?? a.model_config_id ?? null,
+    asrModelConfigId: a.asrModelConfigId ?? a.asr_model_config_id ?? null,
+    ttsModelConfigId: a.ttsModelConfigId ?? a.tts_model_config_id ?? null,
+    ttsSpeaker: a.ttsSpeaker ?? a.tts_speaker ?? '',
+    live2dModel: a.live2dModel ?? a.live2d_model ?? '',
+    avatarEngine: a.avatarEngine ?? a.avatar_engine ?? 'live2d',
+    digitalHumanId: a.digitalHumanId ?? a.digital_human_id ?? '',
+    liteavatarName: a.liteavatarName ?? a.liteavatar_name ?? '',
     tags: typeof a.tags==='string' ? a.tags.split(',').filter(Boolean) : (a.tags||[]),
     hobbies: typeof a.hobbies==='string' ? a.hobbies.split(',').filter(Boolean) : (a.hobbies||[]),
   };
 }
 
-function openCreateForm() { isEditing.value = false; editingAgentId.value = null; Object.assign(form, { name:'', nickname:'', gender:'', birth_date:'', system_prompt:'', personality:'', tags:'', hobbies:'', avatar:'', model_config_id: null }); showForm.value = true; }
+function avatarEngineLabel(a: Agent) {
+  return live2dLabel(a);
+}
 
-function openEditForm(a: Agent) { isEditing.value = true; editingAgentId.value = a.id; Object.assign(form, { name: a.name||'', nickname: a.nickname||'', gender: a.gender||'', birth_date: a.birthDate||'', system_prompt: a.systemPrompt||'', personality: a.personality||'', tags: Array.isArray(a.tags) ? a.tags.join(',') : (a.tags||''), hobbies: Array.isArray(a.hobbies) ? a.hobbies.join(',') : (a.hobbies||''), avatar: a.avatar||'', model_config_id: a.modelConfigId ?? null }); showForm.value = true; }
+function live2dLabel(a: Agent) {
+  const engine = (a.avatarEngine || 'live2d').toLowerCase();
+  if (engine === 'liteavatar') {
+    const id = a.digitalHumanId?.trim();
+    if (!id) return 'LiteAvatar：未绑定';
+    const dh = digitalHumans.value.find(d => d.id === id);
+    return dh ? `LiteAvatar：${dh.name}` : `LiteAvatar：${id}`;
+  }
+  const name = modelNameForAgent(a);
+  const bound = a.live2dModel?.trim();
+  if (bound) return `Live2D：${live2dModelLabel(name)}`;
+  return `Live2D：${live2dModelLabel(name)}（自动）`;
+}
+
+function openCreateForm() {
+  isEditing.value = false;
+  editingAgentId.value = null;
+  Object.assign(form, {
+    name: '', nickname: '', gender: '', birth_date: '', system_prompt: '', personality: '', tags: '', hobbies: '', avatar: '',
+    model_config_id: null, asr_model_config_id: null, tts_model_config_id: null, tts_speaker: '',
+    live2d_model: '', avatar_engine: 'live2d', digital_human_id: '',
+  });
+  showForm.value = true;
+}
+
+function openEditForm(a: Agent) {
+  isEditing.value = true;
+  editingAgentId.value = a.id;
+  Object.assign(form, {
+    name: a.name || '', nickname: a.nickname || '', gender: a.gender || '', birth_date: a.birthDate || '',
+    system_prompt: a.systemPrompt || '', personality: a.personality || '',
+    tags: Array.isArray(a.tags) ? a.tags.join(',') : (a.tags || ''),
+    hobbies: Array.isArray(a.hobbies) ? a.hobbies.join(',') : (a.hobbies || ''),
+    avatar: a.avatar || '',
+    model_config_id: a.modelConfigId ?? null,
+    asr_model_config_id: a.asrModelConfigId ?? null,
+    tts_model_config_id: a.ttsModelConfigId ?? null,
+    tts_speaker: a.ttsSpeaker || '',
+    live2d_model: a.live2dModel || '',
+    avatar_engine: (a.avatarEngine || 'live2d') as 'live2d' | 'liteavatar',
+    digital_human_id: a.digitalHumanId || '',
+  });
+  syncFormTtsSpeaker();
+  showForm.value = true;
+}
 
 function closeForm() { showForm.value = false; }
 
-async function handleAvatarUpload(e: Event) { const f = (e.target as HTMLInputElement).files?.[0]; if (!f) return; const r = new FileReader(); r.onload = () => { form.avatar = r.result as string; }; r.readAsDataURL(f); }
+async function handleAvatarUpload(e: Event) {
+  const f = (e.target as HTMLInputElement).files?.[0];
+  if (!f) return;
+  if (!f.type.startsWith('image/')) return toast.error('请选择图片文件');
+  if (f.size > 2 * 1024 * 1024) return toast.error('图片不能超过 2MB');
+  avatarUploading.value = true;
+  try {
+    form.avatar = await uploadAvatar(f);
+    toast.success('头像已上传');
+  } catch (err) {
+    console.error(err);
+    toast.error(err instanceof Error ? err.message : '头像上传失败');
+  } finally {
+    avatarUploading.value = false;
+    (e.target as HTMLInputElement).value = '';
+  }
+}
 
 async function handleSubmit() {
   if (!form.name.trim()) return toast.error('角色名称不能为空');
   if (!form.system_prompt.trim()) return toast.error('AI 角色需要填写系统提示词');
+  if (form.tts_model_config_id && formTtsSpeakerOptions.value.length && !form.tts_speaker.trim()) {
+    return toast.error('已绑定 TTS 模型，请选择 Speaker');
+  }
+  if (form.avatar_engine === 'liteavatar') {
+    if (!form.digital_human_id.trim()) return toast.error('LiteAvatar 模式需选择数字人');
+    if (!form.tts_model_config_id) return toast.error('LiteAvatar 模式需绑定 TTS 模型');
+  }
   submitting.value = true;
-  const p: Record<string, unknown> = { session_id: sid(), char_type: 'AI', name: form.name.trim(), system_prompt: form.system_prompt.trim(), tags: form.tags.trim(), nickname: form.nickname.trim(), gender: form.gender, birth_date: form.birth_date, hobbies: form.hobbies.trim(), personality: form.personality.trim(), avatar: form.avatar, model_config_id: form.model_config_id };
+  const p: Record<string, unknown> = {
+    char_type: 'AI', name: form.name.trim(), system_prompt: form.system_prompt.trim(), tags: form.tags.trim(),
+    nickname: form.nickname.trim(), gender: form.gender, birth_date: form.birth_date,
+    hobbies: form.hobbies.trim(), personality: form.personality.trim(), avatar: form.avatar,
+    model_config_id: form.model_config_id,
+    asr_model_config_id: form.asr_model_config_id,
+    tts_model_config_id: form.tts_model_config_id,
+    tts_speaker: form.tts_model_config_id ? form.tts_speaker.trim() : '',
+    avatar_engine: form.avatar_engine,
+    live2d_model: form.avatar_engine === 'live2d' ? form.live2d_model.trim() : '',
+    digital_human_id: form.avatar_engine === 'liteavatar' ? form.digital_human_id.trim() : '',
+  };
   try { if (isEditing.value && editingAgentId.value) await client.put(`/agents/${editingAgentId.value}`, p); else await client.post('/agents', p); closeForm(); await loadAgents(); }
   catch (e) { console.error('保存失败', e); toast.error('保存失败'); } finally { submitting.value = false; }
 }
@@ -208,13 +515,51 @@ async function handleDelete() { if (!deletingAgent.value) return; try { await cl
 
 async function startChat(a: Agent) {
   try {
-    const r = await client.post('/groups', { session_id: sid(), name: `与${a.nickname||a.name}的对话`, topic: '自由对话', scenario: '', member_ids: [a.id] });
-    const gid = r.data.data?.groupId;
-    if (gid) {
-      chatStore.setCurrentGroup(gid);
-      router.push('/chat');
+    const r = await client.post('/groups', {
+      name: `与${a.nickname || a.name}的对话`,
+      topic: '自由对话',
+      chat_type: 'private',
+      scenario: '',
+      member_ids: [a.id],
+    });
+    const gid = r.data.data?.groupId || r.data.data?.group_id;
+    if (!gid) {
+      toast.error('无法进入对话');
+      return;
     }
-  } catch (e) { console.error('创建对话失败', e); }
+    chatStore.setCurrentGroup(gid);
+    router.push({ path: '/chat', query: { group: gid } });
+  } catch (e) {
+    console.error('进入对话失败', e);
+    toast.error('进入对话失败');
+  }
+}
+
+function modelLabel(id?: number | null) {
+  if (!id) return '模型：系统默认';
+  const m = textModelConfigs.value.find(c => c.id === id) || modelConfigs.value.find(c => c.id === id);
+  return m ? `模型：${m.name}` : '模型：已绑定';
+}
+
+function modelDetailText(id?: number | null) {
+  if (!id) return '使用系统默认 text 模型';
+  const m = textModelConfigs.value.find(c => c.id === id) || modelConfigs.value.find(c => c.id === id);
+  if (!m) return `已绑定模型 #${id}（配置可能已删除或非 text 类型）`;
+  return `${m.name} · ${m.model}（${m.provider === 'anthropic' ? 'Anthropic' : 'OpenAI 兼容'}）`;
+}
+
+function voiceModelDetailText(id: number | null | undefined, type: 'asr' | 'tts', speaker?: string) {
+  if (!id) return '未绑定';
+  const list = type === 'asr' ? asrModelConfigs.value : ttsModelConfigs.value;
+  const m = list.find(c => c.id === id) || modelConfigs.value.find(c => c.id === id);
+  if (!m) return `已绑定模型 #${id}（配置可能已删除或类型不匹配）`;
+  const base = `${m.name} · ${m.model}`;
+  if (type === 'tts' && speaker) return `${base} · Speaker: ${speaker}`;
+  return base;
+}
+
+function heroGradient(name: string) {
+  return avatarGradient(name);
 }
 
 function selectAgent(a: Agent) { selectedAgent.value = a; }
@@ -223,70 +568,98 @@ useModal(showForm, closeForm);
 useModal(showDeleteConfirm, () => { showDeleteConfirm.value = false; });
 
 onMounted(async () => {
-  await Promise.all([loadAgents(), loadModelConfigs()]);
-  // L3: 卡片 stagger 入场
-  requestAnimationFrame(() => {
-    document.querySelectorAll('.card-stagger').forEach((el, i) => {
-      setTimeout(() => el.classList.add('visible'), i * 50);
-    });
-  });
+  await Promise.all([loadAgents(), loadModelConfigs(), loadDigitalHumans()]);
 });
 </script>
 
 <style scoped>
-.agent-manager { padding: 24px 28px; max-width: 1100px; margin: 0 auto; }
-.page-header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 24px; }
-.page-header h1 { font-size: 22px; font-weight: 700; color: var(--text-primary); margin: 0 0 4px 0; }
-.page-header p { font-size: 13px; color: var(--text-muted); margin: 0; }
-.agent-list { display: flex; flex-direction: column; gap: 10px; transition: width 0.35s cubic-bezier(0.16, 1, 0.3, 1); }
-.agent-list--shrunk { width: 60%; }
+.agent-manager { width: 100%; box-sizing: border-box; }
 
-/* L3 详情面板 */
-.agent-layout { display: flex; gap: 24px; align-items: flex-start; }
-.agent-detail {
-  flex: 1; position: sticky; top: 24px;
-  background: var(--bg-surface); border: 1px solid var(--border);
-  border-radius: 16px; padding: 28px;
-  box-shadow: var(--shadow-lg);
-  max-height: calc(100vh - 80px); overflow-y: auto;
+/* 详情面板 */
+.detail-panel {
+  position: sticky; top: 0;
+  background: var(--bg-surface);
+  border: 1px solid rgba(var(--border-rgb), 0.38);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md), var(--highlight-top);
+  max-height: calc(100dvh - 88px);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
-.agent-detail__close {
-  position: absolute; top: 16px; right: 16px;
-  background: var(--glass); border: none; border-radius: 8px;
+.detail-panel__close {
+  position: absolute; top: 12px; right: 12px; z-index: 2;
+  background: rgba(0, 0, 0, 0.35); border: none; border-radius: 8px;
   width: 32px; height: 32px; display: flex; align-items: center; justify-content: center;
-  cursor: pointer; color: var(--text-muted);
-  transition: all 0.2s ease;
+  cursor: pointer; color: #fff; backdrop-filter: blur(4px);
+  transition: background 0.2s;
 }
-.agent-detail__close:hover { background: var(--glass-hover); color: var(--text-primary); }
-
-/* 详情面板弹簧动画 */
-.detail-enter-active { animation: detail-in 0.45s cubic-bezier(0.34, 1.56, 0.64, 1); }
-.detail-leave-active { animation: detail-out 0.25s ease; }
-@keyframes detail-in {
-  from { opacity: 0; transform: translateX(40px) scale(0.95); }
-  to { opacity: 1; transform: translateX(0) scale(1); }
+.detail-panel__close:hover { background: rgba(0, 0, 0, 0.5); }
+.detail-panel__hero {
+  height: 88px; position: relative; flex-shrink: 0;
 }
-@keyframes detail-out {
-  to { opacity: 0; transform: translateX(20px) scale(0.97); }
-}
-
-.agent-detail__avatar {
+.detail-panel__avatar {
+  position: absolute; left: 24px; bottom: -28px;
   width: 72px; height: 72px; border-radius: 50%; overflow: hidden;
-  margin-bottom: 16px; box-shadow: 0 4px 16px rgba(var(--accent-rgb), 0.2);
+  border: 3px solid var(--bg-surface);
+  box-shadow: var(--shadow-md);
 }
-.agent-detail__avatar img { width: 100%; height: 100%; object-fit: cover; }
-.agent-detail__avatar span {
+.detail-panel__avatar img { width: 100%; height: 100%; object-fit: cover; }
+.detail-panel__avatar span {
   width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;
   font-size: 28px; font-weight: 700; color: #fff;
   background: linear-gradient(135deg, var(--accent), var(--accent-secondary));
 }
-.agent-detail__name { font-size: 20px; font-weight: 700; color: var(--text-primary); margin: 0 0 4px; }
-.agent-detail__role { font-size: 13px; color: var(--text-muted); margin: 0 0 16px; }
-.agent-detail__meta { display: flex; gap: 12px; font-size: 12px; color: var(--text-secondary); margin-bottom: 20px; }
-.agent-detail__section { margin-bottom: 16px; }
-.agent-detail__section h4 { font-size: 12px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em; margin: 0 0 6px; }
-.agent-detail__section p { font-size: 14px; color: var(--text-secondary); line-height: 1.6; margin: 0; }
-.agent-detail__tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.detail-panel__body {
+  flex: 1; min-height: 0; overflow-y: auto;
+  padding: 40px 24px 16px;
+}
+.detail-panel__title {
+  margin: 0 0 4px; font-size: 20px; font-weight: 700; color: var(--text-primary);
+}
+.detail-panel__subtitle {
+  margin: 0 0 12px; font-size: 13px; color: var(--text-muted);
+}
+.detail-panel__chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 20px; }
+.detail-block { margin-bottom: 18px; }
+.detail-block h4 {
+  margin: 0 0 8px; font-size: 11px; font-weight: 600;
+  color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.06em;
+}
+.detail-block p {
+  margin: 0; font-size: 14px; color: var(--text-secondary); line-height: 1.65;
+}
+.detail-block__mono {
+  font-family: var(--font-mono); font-size: 12px;
+  background: var(--bg-elevated); border-radius: var(--radius-sm);
+  padding: 12px; white-space: pre-wrap; word-break: break-word;
+  border: 1px solid var(--border-light);
+}
+.detail-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip {
+  font-size: 12px; padding: 4px 10px; border-radius: var(--radius-full);
+  background: var(--glass); color: var(--text-secondary);
+  border: 1px solid var(--border-light);
+}
+.chip--accent { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+.chip--tag { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+.chip--hobby { background: var(--pink-soft); color: var(--pink); border-color: transparent; }
+.chip--live2d { background: rgba(56, 189, 248, 0.12); color: #38bdf8; border-color: transparent; }
+.detail-panel__footer {
+  flex-shrink: 0; display: flex; flex-wrap: wrap; gap: 8px;
+  padding: 14px 20px; border-top: 1px solid var(--border-light);
+  background: var(--bg-primary);
+}
+
+.detail-enter-active { animation: detail-in 0.4s cubic-bezier(0.34, 1.56, 0.64, 1); }
+.detail-leave-active { animation: detail-out 0.22s ease; }
+@keyframes detail-in {
+  from { opacity: 0; transform: translateX(24px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes detail-out {
+  to { opacity: 0; transform: translateX(12px); }
+}
 .loading, .empty { text-align: center; padding: 60px 20px; color: var(--text-muted); }
 .empty-icon { font-size: 40px; display: block; margin-bottom: 12px; }
 .spinner { display: inline-block; width: 20px; height: 20px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.6s linear infinite; margin-right: 8px; vertical-align: middle; }
@@ -297,6 +670,7 @@ onMounted(async () => {
 .form-modal { width: 540px; max-width: 90vw; max-height: 85vh; overflow-y: auto; }
 .form-group { margin-bottom: 14px; }
 .form-group label { display: block; font-size: 13px; color: var(--text-secondary); margin-bottom: 4px; font-weight: 500; }
+.form-hint { margin: 4px 0 0; font-size: 11px; color: var(--text-muted); line-height: 1.4; }
 .req { color: var(--error); }
 .form-group input, .form-group textarea, .form-group select { width: 100%; padding: 8px 12px; border: 1px solid var(--border-light); border-radius: var(--radius-sm); background: var(--bg-elevated); color: var(--text-primary); font-size: 14px; outline: none; box-sizing: border-box; }
 .form-group input:focus, .form-group textarea:focus, .form-group select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }

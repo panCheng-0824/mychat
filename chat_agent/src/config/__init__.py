@@ -31,6 +31,28 @@ REDIS_TIMEOUT: float = float(os.getenv("REDIS_TIMEOUT", "5"))
 
 BOT_AGENT_URL: str = os.getenv("BOT_AGENT_URL", "http://localhost:5002")
 
+# chat_server：采集任务回灌等需要回调业务中台
+CHAT_SERVER_URL: str = os.getenv("CHAT_SERVER_URL", "http://localhost:8080")
+
+# 与 chat_server enhance.internal-token 对齐；为空则本地开发可不校验
+INTERNAL_SERVICE_TOKEN: str = os.getenv("INTERNAL_SERVICE_TOKEN", "")
+
+# OpenAvatarChat 控制面（LiteAvatar 音频注入）
+OAC_BASE_URL: str = os.getenv("OAC_BASE_URL", "http://localhost:8282")
+
+# ============================================================================
+# LLM / ASR / TTS 超时与 TTS 分段（秒 / 字符）
+# ============================================================================
+
+# LLM 流式 HTTP 超时（本地大模型首 token 可能很慢）
+LLM_HTTP_TIMEOUT: float = float(os.getenv("LLM_HTTP_TIMEOUT", "300"))
+# 单次 TTS HTTP 超时（按句合成后单段通常较短，但仍放宽）
+TTS_HTTP_TIMEOUT: float = float(os.getenv("TTS_HTTP_TIMEOUT", "180"))
+# OAC inject-audio 超时
+OAC_INJECT_TIMEOUT: float = float(os.getenv("OAC_INJECT_TIMEOUT", "60"))
+# 单段 TTS 最大字符数（超过则再切）
+TTS_SEGMENT_MAX_CHARS: int = int(os.getenv("TTS_SEGMENT_MAX_CHARS", "80"))
+
 # ============================================================================
 # 服务自身配置
 # ============================================================================
@@ -52,6 +74,13 @@ __all__ = [
     "REDIS_DATABASE",
     "REDIS_TIMEOUT",
     "BOT_AGENT_URL",
+    "CHAT_SERVER_URL",
+    "INTERNAL_SERVICE_TOKEN",
+    "OAC_BASE_URL",
+    "LLM_HTTP_TIMEOUT",
+    "TTS_HTTP_TIMEOUT",
+    "OAC_INJECT_TIMEOUT",
+    "TTS_SEGMENT_MAX_CHARS",
     "SERVER_PORT",
     "SERVER_HOST",
     "LOG_LEVEL",

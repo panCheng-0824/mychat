@@ -2,6 +2,7 @@
 import { ref, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { useAuthStore } from '../stores/authStore';
+import { useMeteorShower } from '../composables/useMeteorShower';
 import client from '../api/client';
 
 const router = useRouter();
@@ -11,6 +12,9 @@ const password = ref('');
 const error = ref('');
 const loading = ref(false);
 const mounted = ref(false);
+const authPageRef = ref<HTMLElement | null>(null);
+
+useMeteorShower(authPageRef);
 onMounted(() => { requestAnimationFrame(() => { mounted.value = true; }); });
 
 async function handleLogin() {
@@ -31,7 +35,7 @@ async function handleLogin() {
 </script>
 
 <template>
-  <div class="auth-page">
+  <div class="auth-page" ref="authPageRef">
     <!-- 动态氛围 blob 背景 -->
     <div class="auth-bg">
       <div class="auth-bg__blob auth-bg__blob--1"></div>
@@ -119,7 +123,7 @@ async function handleLogin() {
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
   text-align: center;
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--shadow-float), var(--highlight-top);
   opacity: 0;
   transform: translateY(20px);
   transition: opacity 0.6s var(--ease-out), transform 0.6s var(--ease-out);
@@ -140,11 +144,12 @@ async function handleLogin() {
 }
 
 .auth-card__title {
-  font-size: 24px; font-weight: 800;
+  font-size: var(--fs-3xl); font-weight: var(--fw-black);
   color: var(--text-primary);
-  margin-bottom: 6px;
-  letter-spacing: 0.02em;
-  display: flex; justify-content: center; gap: 2px;
+  margin-bottom: 8px;
+  letter-spacing: var(--tracking-tight);
+  line-height: var(--leading-tight);
+  display: flex; justify-content: center; gap: 1px;
 }
 .auth-card__char {
   display: inline-block;

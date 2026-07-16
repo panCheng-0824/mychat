@@ -53,6 +53,13 @@ public class GroupRepository {
             group.setName(rs.getString("name"));
             group.setTopic(rs.getString("topic"));
             group.setScenario(rs.getString("scenario"));
+            // chat_type 可能来自旧库默认值；缺失时按 topic 兜底
+            try {
+                String chatType = rs.getString("chat_type");
+                group.setChatType(chatType != null && !chatType.isBlank() ? chatType : "group");
+            } catch (SQLException e) {
+                group.setChatType("自由对话".equals(rs.getString("topic")) ? "private" : "group");
+            }
             group.setMaxParallelResponders(rs.getInt("max_parallel_responders"));
             group.setHistoryMessageLimit(rs.getInt("history_message_limit"));
             group.setCreatedAt(rs.getString("created_at"));
@@ -81,8 +88,9 @@ public class GroupRepository {
      */
     public int insert(Group group) {
         String sql = """
-            INSERT INTO groups (group_id, session_id, name, topic, scenario, max_parallel_responders, history_message_limit, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO groups (group_id, session_id, name, topic, scenario, chat_type,
+                                max_parallel_responders, history_message_limit, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
 
         KeyHolder keyHolder = new GeneratedKeyHolder();
@@ -93,17 +101,20 @@ public class GroupRepository {
             ps.setString(3, group.getName());
             ps.setString(4, group.getTopic());
             ps.setString(5, group.getScenario());
-            ps.setObject(6, group.getMaxParallelResponders() != null ? group.getMaxParallelResponders() : 3);
-            ps.setObject(7, group.getHistoryMessageLimit() != null ? group.getHistoryMessageLimit() : 10);
-            ps.setString(8, group.getCreatedAt());
+            // chat_type 显式写入，避免后续再靠 topic 猜模式
+            ps.setString(6, group.getChatType() != null && !group.getChatType().isBlank()
+                    ? group.getChatType() : "group");
+            ps.setObject(7, group.getMaxParallelResponders() != null ? group.getMaxParallelResponders() : 3);
+            ps.setObject(8, group.getHistoryMessageLimit() != null ? group.getHistoryMessageLimit() : 10);
+            ps.setString(9, group.getCreatedAt());
             return ps;
         }, keyHolder);
 
         if (keyHolder.getKey() != null) {
             group.setId(keyHolder.getKey().longValue());
         }
-        log.info("群聊创建成功: group_id={}, name={}, session={}",
-                group.getGroupId(), group.getName(), group.getSessionId());
+        log.info("群聊创建成功: group_id={}, name={}, chat_type={}, session={}",
+                group.getGroupId(), group.getName(), group.getChatType(), group.getSessionId());
         return rows;
     }
 
@@ -116,13 +127,15 @@ public class GroupRepository {
     public List<Group> findAll(String sessionId) {
         if (sessionId != null && !sessionId.isEmpty()) {
             String sql = """
-                SELECT id, group_id, session_id, name, topic, scenario, max_parallel_responders, history_message_limit, created_at
+                SELECT id, group_id, session_id, name, topic, scenario, chat_type,
+                       max_parallel_responders, history_message_limit, created_at
                 FROM groups WHERE session_id = ? ORDER BY created_at DESC
                 """;
             return jdbcTemplate.query(sql, new GroupRowMapper(), sessionId);
         }
         String sql = """
-            SELECT id, group_id, session_id, name, topic, scenario, max_parallel_responders, history_message_limit, created_at
+            SELECT id, group_id, session_id, name, topic, scenario, chat_type,
+                   max_parallel_responders, history_message_limit, created_at
             FROM groups ORDER BY created_at DESC
             """;
         return jdbcTemplate.query(sql, new GroupRowMapper());
@@ -136,7 +149,8 @@ public class GroupRepository {
      */
     public Optional<Group> findById(String groupId) {
         String sql = """
-            SELECT id, group_id, session_id, name, topic, scenario, max_parallel_responders, history_message_limit, created_at
+            SELECT id, group_id, session_id, name, topic, scenario, chat_type,
+                   max_parallel_responders, history_message_limit, created_at
             FROM groups WHERE group_id = ?
             """;
         List<Group> result = jdbcTemplate.query(sql, new GroupRowMapper(), groupId);
@@ -145,6 +159,35 @@ public class GroupRepository {
             return Optional.empty();
         }
         log.debug("群聊查询: group_id={}, name={}", groupId, result.get(0).getName());
+        return Optional.of(result.get(0));
+    }
+
+    /**
+     * 查找当前用户与指定角色的一对一「自由对话」会话（仅含该一名成员）。
+     * 若存在多条，返回最近创建的一条。
+     */
+    /**
+     * 查找当前用户与指定角色的一对一私聊会话（chat_type=private，或兼容旧数据 topic=自由对话）。
+     */
+    public Optional<Group> findFreeChatBySessionAndAgent(String sessionId, Long agentId) {
+        if (sessionId == null || sessionId.isBlank() || agentId == null) {
+            return Optional.empty();
+        }
+        String sql = """
+            SELECT g.id, g.group_id, g.session_id, g.name, g.topic, g.scenario, g.chat_type,
+                   g.max_parallel_responders, g.history_message_limit, g.created_at
+            FROM groups g
+            INNER JOIN group_members gm ON gm.group_id = g.group_id AND gm.agent_id = ?
+            WHERE g.session_id = ?
+              AND (g.chat_type = 'private' OR g.topic = '自由对话')
+              AND (SELECT COUNT(*) FROM group_members gm2 WHERE gm2.group_id = g.group_id) = 1
+            ORDER BY g.created_at DESC
+            LIMIT 1
+            """;
+        List<Group> result = jdbcTemplate.query(sql, new GroupRowMapper(), agentId, sessionId);
+        if (result.isEmpty()) {
+            return Optional.empty();
+        }
         return Optional.of(result.get(0));
     }
 
@@ -212,11 +255,15 @@ public class GroupRepository {
             SELECT a.id, a.session_id, a.name, a.system_prompt, a.tags, a.created_at,
                    a.nickname, a.avatar, a.personality, a.char_type,
                    a.gender, a.hobbies, a.birth_date,
+                   a.model_config_id, a.asr_model_config_id, a.tts_model_config_id, a.tts_speaker, a.live2d_model,
+                   a.avatar_engine, a.digital_human_id,
+                   dh.avatar_name AS liteavatar_name,
                    gm.is_host
             FROM agents a
             INNER JOIN group_members gm ON a.id = gm.agent_id AND gm.group_id = ?
+            LEFT JOIN digital_humans dh ON dh.id = a.digital_human_id
             WHERE a.id IN (
-            """ + placeholders + ") AND (a.char_type IS NULL OR a.char_type = 'AI' OR a.char_type = '')";
+            """ + placeholders + ")";
 
         // 构建参数：第一个是 groupId，后面是 agentIds
         List<Object> params = new ArrayList<>();
@@ -236,6 +283,19 @@ public class GroupRepository {
             agent.setGender(rs.getString("gender"));
             agent.setHobbies(rs.getString("hobbies"));
             agent.setBirthDate(rs.getString("birth_date"));
+            agent.setModelConfigId(readLong(rs, "model_config_id"));
+            agent.setAsrModelConfigId(readLong(rs, "asr_model_config_id"));
+            agent.setTtsModelConfigId(readLong(rs, "tts_model_config_id"));
+            String ttsSpeaker = rs.getString("tts_speaker");
+            agent.setTtsSpeaker(ttsSpeaker != null ? ttsSpeaker : "");
+            String live2d = rs.getString("live2d_model");
+            agent.setLive2dModel(live2d != null ? live2d : "");
+            String avatarEngine = rs.getString("avatar_engine");
+            agent.setAvatarEngine(avatarEngine != null && !avatarEngine.isBlank() ? avatarEngine : "live2d");
+            String digitalHumanId = rs.getString("digital_human_id");
+            agent.setDigitalHumanId(digitalHumanId != null ? digitalHumanId : "");
+            String liteavatarName = rs.getString("liteavatar_name");
+            agent.setLiteavatarName(liteavatarName != null ? liteavatarName : "");
             agent.setCharType(rs.getString("char_type") != null ? rs.getString("char_type") : "AI");
             agent.setCreatedAt(rs.getString("created_at"));
             return agent;
@@ -280,10 +340,14 @@ public class GroupRepository {
      * @return 受影响的行数
      */
     public int update(Group group) {
-        String sql = "UPDATE groups SET name = ?, topic = ?, scenario = ?, max_parallel_responders = ?, history_message_limit = ? WHERE group_id = ?";
+        String sql = "UPDATE groups SET name = ?, topic = ?, scenario = ?, chat_type = ?, max_parallel_responders = ?, history_message_limit = ? WHERE group_id = ?";
         int rows = jdbcTemplate.update(sql,
-                group.getName(), group.getTopic(), group.getScenario(), group.getMaxParallelResponders() != null ? group.getMaxParallelResponders() : 3, group.getHistoryMessageLimit() != null ? group.getHistoryMessageLimit() : 10, group.getGroupId());
-        log.info("群聊更新成功: group_id={}, 影响行数={}", group.getGroupId(), rows);
+                group.getName(), group.getTopic(), group.getScenario(),
+                group.getChatType() != null && !group.getChatType().isBlank() ? group.getChatType() : "group",
+                group.getMaxParallelResponders() != null ? group.getMaxParallelResponders() : 3,
+                group.getHistoryMessageLimit() != null ? group.getHistoryMessageLimit() : 10,
+                group.getGroupId());
+        log.info("群聊更新成功: group_id={}, chat_type={}, 影响行数={}", group.getGroupId(), group.getChatType(), rows);
         return rows;
     }
 
@@ -299,5 +363,10 @@ public class GroupRepository {
                 "DELETE FROM group_members WHERE group_id = ? AND agent_id = ?", groupId, agentId);
         log.info("成员移除: group_id={}, agent_id={}, 影响行数={}", groupId, agentId, rows);
         return rows;
+    }
+
+    private static Long readLong(java.sql.ResultSet rs, String column) throws java.sql.SQLException {
+        long v = rs.getLong(column);
+        return rs.wasNull() ? null : v;
     }
 }

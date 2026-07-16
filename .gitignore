@@ -12,10 +12,11 @@
 .DS_Store
 Thumbs.db
 
-# ---------- IDE ----------
+# ---------- IDE / 本地工具 ----------
 .idea/
 .vscode/
 *.iml
+.claude/
 
 # ---------- Node / 前端 (chat_web) ----------
 node_modules/
@@ -27,6 +28,8 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 .vite/
+# Live2D 资源由 npm run copy-live2d 从 CubismSdk 复制生成
+chat_web/public/live2d/
 
 # ---------- Python (chat_agent / chat_bot_agent) ----------
 __pycache__/
@@ -39,6 +42,8 @@ env/
 .mypy_cache/
 .ruff_cache/
 *.egg-info/
+chat_bot_agent/.secrets/
+chat_bot_agent/data/
 
 # ---------- Java / Maven (chat_server) ----------
 target/
@@ -49,5 +54,10 @@ target/
 *.db
 chat_server/data/
 
-# ---------- 第三方 / 学习目录 ----------
+# ---------- 第三方 / 外部大仓（勿纳入本仓库） ----------
+# OpenAvatarChat / virtual_streamer 体积极大（含模型与嵌套 .git），本地单独 clone / 启动
+OpenAvatarChat/
+virtual_streamer/
 PythonProject/
+*.pcm
+.lock/

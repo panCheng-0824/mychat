@@ -112,6 +112,29 @@ def _get_stream_queue() -> Optional[asyncio.Queue]:
     return _stream_queue_ctx.get()
 
 
+async def emit_process(
+    *,
+    phase: str,
+    content: str,
+    level: str = "info",
+    agent_name: str = "system",
+    round_index: int = 0,
+    extra: Optional[Dict[str, Any]] = None,
+) -> None:
+    """转发到 process_trace（舞台「内部动态」滚屏）。"""
+    from src.enhance.process_trace import emit_process as _emit
+
+    await _emit(
+        _get_stream_queue(),
+        phase=phase,
+        content=content,
+        level=level,
+        agent_name=agent_name,
+        round_index=round_index,
+        extra=extra,
+    )
+
+
 # ============================================================================
 # 辅助函数：角色查找
 # ============================================================================
@@ -490,6 +513,12 @@ async def entry_node(state: GroupChatState) -> Dict[str, Any]:
         len(history_messages),
         state.get("max_rounds", 5),
     )
+    await emit_process(
+        phase="entry",
+        content=f"收到请求 · {len(agents)} 角色 · 历史 {len(history_messages)} 条",
+        agent_name="system",
+        round_index=int(state.get("round_index") or 1),
+    )
     # ---- 计算起始轮次 ----
     # 若 history 中存在 round 字段，取最大值 + 1（断点恢复场景）
     # 否则从 1 开始（全新会话）
@@ -521,6 +550,17 @@ async def entry_node(state: GroupChatState) -> Dict[str, Any]:
     if not isinstance(max_rounds, int) or max_rounds < 1:
         max_rounds = 5
 
+    # 一对一 / 自由对话：禁止多轮群聊讨论，否则同一角色会连续发言（自问自答）
+    chat_type = str(state.get("chat_type") or (group_context or {}).get("chat_type") or "group")
+    if chat_type == "private" or len(agents) <= 1 or current_topic == "自由对话":
+        max_rounds = 1
+        logger.info(
+            "[entry] 私聊/单角色，强制 max_rounds=1（避免自问自答）| chat_type=%s, agents=%d, topic=%s",
+            chat_type,
+            len(agents),
+            current_topic,
+        )
+
     logger.info(
         "[entry] 入口节点完成 | round_index=%d, topic=%s, max_rounds=%d, agents=%d 人 → router",
         round_index,
@@ -529,58 +569,169 @@ async def entry_node(state: GroupChatState) -> Dict[str, Any]:
         len(agents),
     )
 
-    # ---- Memory 注入（Memory Agent Platform 集成 I13） ----
-    group_id = group_context.get("group_id", "") if group_context else ""
+    # ---- Memory 注入（人物记忆增强：chat_type + Top-N + memory_ids）----
+    # 原则：任何失败只打日志，不阻断主回复；注入文本有字符预算。
+    group_id = (
+        (group_context or {}).get("group_id")
+        or state.get("group_id")
+        or thread_id
+        or ""
+    )
     scenario = group_context.get("scenario", "") if group_context else ""
     topic = group_context.get("topic", "") if group_context else ""
+    run_id = str(state.get("run_id") or "")
 
     memory_context = ""
+    memory_ids: list[str] = []
+    stream_queue = _get_stream_queue()
 
     if group_id and thread_id:
         try:
+            from src.config import BOT_AGENT_URL
+            from src.enhance import build_memory_inject_context, trim_injected_text
             from src.mcp_client.client import MCPClient
             from src.mcp_client.memory import MemoryClient
-            from src.config import BOT_AGENT_URL
 
             mcp = MCPClient(base_url=BOT_AGENT_URL)
             mem = MemoryClient(mcp, tenant_id=group_id)
 
-            # 构建注入上下文：群聊场景 + 当前话题
-            inject_context = f"群聊场景：{scenario}\n当前话题：{topic}"
+            # 私聊强调人物偏好；群聊带角色标签，便于检索相关记忆
+            inject_context = build_memory_inject_context(
+                chat_type=chat_type,
+                topic=topic,
+                scenario=scenario,
+                agents=agents,
+                user_message=user_message,
+                run_id=run_id,
+            )
+            # 私聊给略高预算（人物连续性更重要）；群聊保持默认
+            budget = 2800 if chat_type == "private" else 2000
 
-            injected_text = await mem.inject(
+            detail = await mem.inject_detail(
                 session_id=thread_id,
-                project=group_id,  # project = group_id，用于优先匹配项目知识
+                project=group_id,
                 context=inject_context,
-                budget_tokens=2000,
+                budget_tokens=budget,
+            )
+            raw_text = (detail or {}).get("injected_text") or ""
+            memory_ids = list((detail or {}).get("memory_ids") or [])
+            status = (detail or {}).get("status") or "unknown"
+            memory_context = trim_injected_text(raw_text, budget_chars=int(budget * 1.5))
+
+            logger.info(
+                "[entry] Memory 注入完成 | group=%s, session=%s, status=%s, "
+                "ids=%d, text_len=%d, run_id=%s",
+                group_id, thread_id, status, len(memory_ids),
+                len(memory_context), run_id or "-",
+            )
+            await emit_process(
+                phase="memory",
+                content=(
+                    f"记忆注入完成 · status={status} · "
+                    f"{len(memory_ids)} 条 · {len(memory_context)} 字"
+                    if memory_context or memory_ids
+                    else f"记忆注入完成 · status={status} · 无命中"
+                ),
+                level="info" if (memory_context or memory_ids or status == "ok") else "warn",
+                agent_name="system",
+                round_index=round_index,
             )
 
-            if injected_text:
-                memory_context = injected_text
-                logger.info(
-                    "[entry] Memory 注入成功: group=%s, session=%s, 注入长度=%d 字符",
-                    group_id, thread_id, len(injected_text),
-                )
-            else:
-                logger.info(
-                    "[entry] Memory 注入：无历史记忆（冷启动）: group=%s, session=%s",
-                    group_id, thread_id,
-                )
+            # 向前端推送记忆引用（不写入消息正文，避免污染气泡）
+            if stream_queue and memory_ids:
+                await stream_queue.put({
+                    "agent_name": "system",
+                    "type": "memory_refs",
+                    "content": "",
+                    "memory_ids": memory_ids,
+                    "round": round_index,
+                    "run_id": run_id,
+                })
         except Exception as e:
             logger.error(
                 "[entry] Memory 注入失败（不影响主流程）: group=%s, error=%s",
-                group_id, e,
+                group_id, e, exc_info=True,
             )
-            # 注入失败不阻塞，继续不带记忆
+            await emit_process(
+                phase="memory",
+                content=f"记忆注入失败（已降级）: {str(e)[:160]}",
+                level="error",
+                agent_name="system",
+                round_index=round_index,
+            )
+
+    # ---- 聊天触发采集：命中意图则异步提交，绝不阻塞 SSE 图 ----
+    scrape_triggered = False
+    try:
+        from src.enhance import (
+            extract_scrape_keyword,
+            needs_scrape_job,
+            scrape_ack_text,
+            trigger_scrape_job,
+        )
+
+        if needs_scrape_job(user_message):
+            kw = extract_scrape_keyword(user_message)
+            logger.info(
+                "[entry] 命中采集意图，异步提交任务 | keyword='%s', group=%s, run_id=%s",
+                kw, group_id, run_id or "-",
+            )
+            scrape_result = await trigger_scrape_job(
+                group_id=str(group_id),
+                keyword=kw,
+                run_id=run_id,
+                session_id=thread_id,
+                source="xhs",
+            )
+            scrape_triggered = bool(scrape_result.get("accepted"))
+            await emit_process(
+                phase="scrape",
+                content=(
+                    f"已提交采集任务 · 关键词「{kw}」"
+                    if scrape_triggered
+                    else f"采集未接受 ·「{kw}」: {str(scrape_result.get('error') or 'unknown')[:120]}"
+                ),
+                level="info" if scrape_triggered else "warn",
+                agent_name="system",
+                round_index=round_index,
+                extra={"keyword": kw, "accepted": scrape_triggered},
+            )
+            # 系统提醒事件：前端可展示状态条；正式结果由 server 回灌消息
+            if stream_queue:
+                await stream_queue.put({
+                    "agent_name": "system",
+                    "type": "scrape_job",
+                    "content": scrape_ack_text(
+                        kw,
+                        scrape_triggered,
+                        error=str(scrape_result.get("error") or ""),
+                    ),
+                    "accepted": scrape_triggered,
+                    "keyword": kw,
+                    "round": round_index,
+                    "run_id": run_id,
+                })
+    except Exception as e:
+        logger.error("[entry] 采集任务提交异常（已降级）: %s", e, exc_info=True)
+        await emit_process(
+            phase="scrape",
+            content=f"采集提交异常（已降级）: {str(e)[:160]}",
+            level="error",
+            agent_name="system",
+            round_index=round_index,
+        )
 
     # ---- 返回完整的状态更新 ----
     # LangGraph 会将返回的字典合并到状态中，已有字段保留传入值
     return {
         "thread_id": thread_id,
+        "run_id": run_id,
         "group_context": group_context,
         "agents": agents,
         "user_message": user_message,
         "sender_name": state.get("sender_name", ""),  # 防自问自答：保留消息发送者
+        "chat_type": str(state.get("chat_type") or (group_context or {}).get("chat_type") or "group"),
+        "avatar_drive": bool(state.get("avatar_drive", False)),
         "history_messages": history_messages,
         "summary_context": state.get("summary_context", {}),
         # 路由区初始值（空列表，router 会填充）
@@ -610,9 +761,45 @@ async def entry_node(state: GroupChatState) -> Dict[str, Any]:
         "l2_summaries": state.get("l2_summaries", []),
         "l3_overview": state.get("l3_overview", ""),
         "final_summary": state.get("final_summary", ""),
-        # 记忆区（Memory Agent Platform 集成 I13）
+        # 记忆 / 增强区
         "memory_context": memory_context,
+        "memory_ids": memory_ids,
+        "web_search_context": "",
+        "scrape_triggered": scrape_triggered,
     }
+
+
+async def private_entry_node(state: GroupChatState) -> Dict[str, Any]:
+    """
+    私聊入口节点：复用 entry 初始化，但强制单角色一问一答。
+
+    跳过群聊 router / agent_decision / reflect 多轮语义：
+    直接把唯一 agent 设为 responders，max_rounds=1。
+    """
+    base = await entry_node(state)
+    agents = state.get("agents", []) or []
+    agent_names = [a.get("name", "") for a in agents if a.get("name")]
+    if not agent_names:
+        logger.error("[private_entry] 私聊无可用角色，responders 为空")
+        responders: list[str] = []
+    else:
+        if len(agent_names) > 1:
+            logger.warning(
+                "[private_entry] 私聊检测到多个角色 %s，兜底仅使用第一个",
+                agent_names,
+            )
+        responders = [agent_names[0]]
+
+    base["responders"] = responders
+    base["forced_responders"] = list(responders)
+    base["max_rounds"] = 1
+    base["should_continue"] = False
+    base["response_mode"] = "sequential"
+    logger.info(
+        "[private_entry] 私聊入口完成 | responders=%s, max_rounds=1 → agent_response",
+        responders,
+    )
+    return base
 
 
 # ============================================================================
@@ -930,6 +1117,12 @@ async def agent_decision_node(state: GroupChatState) -> Dict[str, Any]:
         max_parallel,
         history_limit,
     )
+    await emit_process(
+        phase="decision",
+        content=f"开始发言决策 · 候选 {len(candidates)} 人 · mode={response_mode}",
+        agent_name="system",
+        round_index=int(state.get("round_index") or 1),
+    )
 
     # ---- 若无候选人，直接返回空 ----
     if not candidates:
@@ -1175,6 +1368,26 @@ async def agent_decision_node(state: GroupChatState) -> Dict[str, Any]:
         selected,
         [m["agent_name"] for m in silence_messages],
     )
+    await emit_process(
+        phase="decision",
+        content=(
+            f"决策完成 · 发言 {', '.join(selected) or '无'} · "
+            f"沉默 {len(silence_messages)} 人"
+        ),
+        agent_name="system",
+        round_index=int(state.get("round_index") or 1),
+        extra={"selected": selected, "willing": willing_names},
+    )
+    await emit_process(
+        phase="decision",
+        content=(
+            f"决策完成 · 发言 {', '.join(selected) or '无'}"
+            + (f" · 沉默 {len(silence_messages)} 人" if silence_messages else "")
+        ),
+        agent_name="system",
+        round_index=int(state.get("round_index") or 1),
+        extra={"selected": selected, "willing": willing_names},
+    )
 
     # ---- 返回更新 ----
     return {
@@ -1182,6 +1395,151 @@ async def agent_decision_node(state: GroupChatState) -> Dict[str, Any]:
         "agent_decisions": agent_decisions,
         "silence_messages": silence_messages,
     }
+
+
+# ============================================================================
+# LiteAvatar 同步 TTS 辅助
+# ============================================================================
+
+def _needs_sync_tts(agent_def: Dict[str, Any], avatar_drive: bool = False) -> bool:
+    """
+    LiteAvatar + 已配置 TTS + 前端打开数字人舞台 → 同步 TTS 并注入 OAC。
+
+    舞台关闭（avatar_drive=False）时不走此路径：普通流式出字，
+    由前端浏览器播放 TTS 并展示音响 UI，避免后台空转驱动。
+    """
+    if not avatar_drive:
+        logger.info(
+            "[tts] 舞台未打开，跳过 OAC 同步 TTS | agent=%s",
+            agent_def.get("name"),
+        )
+        return False
+    engine = (agent_def.get("avatar_engine") or "live2d").strip().lower()
+    if engine != "liteavatar":
+        return False
+    ready = bool(
+        agent_def.get("tts_model")
+        and agent_def.get("tts_base_url")
+        and agent_def.get("tts_api_key")
+    )
+    if not ready:
+        logger.info(
+            "[tts] LiteAvatar 但 TTS 未配齐，跳过 OAC 注入 | agent=%s",
+            agent_def.get("name"),
+        )
+    return ready
+
+
+async def _publish_sync_reply_with_tts(
+    *,
+    agent_name: str,
+    agent_def: Dict[str, Any],
+    full_text: str,
+    round_index: int,
+    message_id: str,
+    stream_queue: Optional[asyncio.Queue],
+    avatar_drive: bool = True,
+) -> None:
+    """
+    缓冲 LLM 全文 → 按句 TTS → 推送 sync_reply。
+
+    音画分离（方案一）：
+    - 声音始终由浏览器播报（browser_playback=True），避免 WebRTC 音轨卡顿；
+    - avatar_drive 时不下发前注入，而是 defer_oac_inject：前端先注入口型，
+      等到 display 报 lip-ready 后再开播，避免口型落后于声音。
+    """
+    from src.services.tts_service import synthesize_tts_segmented, pcm_to_base64
+
+    speaker = (agent_def.get("tts_speaker") or agent_def.get("tts_model_speaker") or "").strip()
+    if not speaker:
+        raise RuntimeError(f"{agent_name} 未配置 TTS Speaker，无法同步合成语音")
+
+    await emit_process(
+        phase="tts",
+        content=f"开始分段 TTS · speaker={speaker} · {len(full_text)} 字",
+        agent_name=agent_name,
+        round_index=round_index,
+    )
+
+    avatar_name = (agent_def.get("liteavatar_name") or "").strip() or None
+
+    async def _on_segment(index, total, seg_text, pcm_seg, sample_rate, is_last):
+        # 只报进度：不再边合成边注入，避免口型超前于浏览器播音
+        await emit_process(
+            phase="tts",
+            content=f"TTS 段 {index + 1}/{total} · {len(seg_text)} 字 · pcm={len(pcm_seg)}",
+            agent_name=agent_name,
+            round_index=round_index,
+        )
+
+    pcm, sample_rate, segments = await synthesize_tts_segmented(
+        full_text,
+        model=agent_def.get("tts_model", ""),
+        base_url=agent_def.get("tts_base_url", ""),
+        api_key=agent_def.get("tts_api_key", ""),
+        speaker=speaker,
+        provider=agent_def.get("tts_provider", "openai"),
+        on_segment=_on_segment,
+    )
+    audio_b64 = pcm_to_base64(pcm)
+    await emit_process(
+        phase="tts",
+        content=f"TTS 完成 · {len(segments)} 段 · pcm={len(pcm)} · {sample_rate}Hz",
+        agent_name=agent_name,
+        round_index=round_index,
+    )
+
+    # 音画对齐：服务端不再提前注入。口型由前端在播音前注入，
+    # 避免「口型已经唱到一半，浏览器才从头放 PCM」导致语音超前。
+    defer_oac_inject = bool(avatar_drive)
+    if defer_oac_inject:
+        logger.info(
+            "[tts] 延迟 OAC 注入到前端开播前 | agent=%s, avatar=%s, segs=%d, pcm_len=%d",
+            agent_name, avatar_name, len(segments), len(pcm),
+        )
+        await emit_process(
+            phase="oac",
+            content=f"口型待前端对齐注入 · avatar={avatar_name or 'default'}",
+            agent_name=agent_name,
+            round_index=round_index,
+        )
+    else:
+        logger.info("[tts] 舞台关闭，跳过 OAC 注入 | agent=%s", agent_name)
+        await emit_process(
+            phase="oac",
+            content="舞台未打开，跳过 OAC（前端播报）",
+            level="info",
+            agent_name=agent_name,
+            round_index=round_index,
+        )
+
+    if stream_queue:
+        await stream_queue.put({
+            "agent_name": agent_name,
+            "type": "sync_reply",
+            "content": full_text,
+            "round": round_index,
+            "message_id": message_id,
+            "audio_base64": audio_b64,
+            "sample_rate": sample_rate,
+            "audio_format": "pcm_s16le",
+            "avatar_engine": "liteavatar",
+            "liteavatar_name": avatar_name or "",
+            "avatar_drive": avatar_drive,
+            "oac_injected": False,
+            # 方案一：声音浏览器播；口型由前端在播前注入并对齐
+            "browser_playback": True,
+            "playback_fallback": True,
+            "defer_oac_inject": defer_oac_inject,
+            "wait_lip_ready": defer_oac_inject,
+            "audio_delay_ms": 0,
+        })
+        await stream_queue.put({
+            "agent_name": agent_name,
+            "type": "done",
+            "round": round_index,
+            "message_id": message_id,
+        })
 
 
 # ============================================================================
@@ -1274,11 +1632,24 @@ async def agent_node(state: GroupChatState) -> Dict[str, Any]:
                 "Agent 节点：找不到角色定义，agent_name=%s，跳过该角色",
                 agent_name,
             )
+            await emit_process(
+                phase="error",
+                content=f"找不到角色定义，跳过",
+                level="error",
+                agent_name=agent_name,
+                round_index=round_index,
+            )
             return None
 
         # ---- 生成消息唯一 ID（贯穿回答→总结→持久化） ----
         message_id = f"msg_{uuid.uuid4().hex[:12]}"
         logger.info("Agent 节点：为 %s 生成消息 ID=%s", agent_name, message_id)
+        await emit_process(
+            phase="llm",
+            content=f"准备生成回复 · id={message_id}",
+            agent_name=agent_name,
+            round_index=round_index,
+        )
 
         system_prompt = _build_enriched_system_prompt(agent_def)
 
@@ -1292,8 +1663,90 @@ async def agent_node(state: GroupChatState) -> Dict[str, Any]:
                 f"{system_prompt}"
             )
             logger.info(
-                "Agent 节点：%s 已注入 Memory 历史记忆，长度=%d 字符",
+                "Agent 节点：%s 已注入 Memory 历史记忆，长度=%d 字符, ids=%s",
                 agent_name, len(memory_context),
+                (state.get("memory_ids") or [])[:5],
+            )
+
+        # ---- 按需联网：角色 tags 允许 + 用户意图命中才调用 MCP web_search ----
+        web_search_text = ""
+        web_sources: List[Dict[str, Any]] = []
+        try:
+            from src.enhance import extract_search_query, needs_web_search, run_web_search
+
+            if needs_web_search(user_message, agent_def):
+                query = extract_search_query(user_message)
+                await emit_process(
+                    phase="search",
+                    content=f"联网搜索：{query}",
+                    agent_name=agent_name,
+                    round_index=round_index,
+                )
+                if stream_queue:
+                    await stream_queue.put({
+                        "agent_name": agent_name,
+                        "type": "tool_call",
+                        "content": f"⏳ 正在联网搜索：{query}",
+                        "tool": "web_search",
+                        "round": round_index,
+                        "message_id": message_id,
+                    })
+                search_result = await run_web_search(query, max_results=5)
+                if search_result.get("ok") and search_result.get("text"):
+                    web_search_text = str(search_result["text"])
+                    web_sources = list(search_result.get("sources") or [])
+                    logger.info(
+                        "[agent_response] 联网结果已就绪 | agent=%s, sources=%d, text_len=%d",
+                        agent_name, len(web_sources), len(web_search_text),
+                    )
+                    await emit_process(
+                        phase="search",
+                        content=f"搜索完成 · {len(web_sources)} 条来源 · {len(web_search_text)} 字",
+                        agent_name=agent_name,
+                        round_index=round_index,
+                    )
+                    if stream_queue:
+                        await stream_queue.put({
+                            "agent_name": agent_name,
+                            "type": "web_sources",
+                            "content": "",
+                            "sources": web_sources,
+                            "round": round_index,
+                            "message_id": message_id,
+                        })
+                else:
+                    logger.warning(
+                        "[agent_response] 联网未得到有效结果 | agent=%s, error=%s",
+                        agent_name, search_result.get("error"),
+                    )
+                    await emit_process(
+                        phase="search",
+                        content=f"搜索无有效结果: {str(search_result.get('error') or 'empty')[:160]}",
+                        level="warn",
+                        agent_name=agent_name,
+                        round_index=round_index,
+                    )
+                    if stream_queue:
+                        await stream_queue.put({
+                            "agent_name": agent_name,
+                            "type": "tool_result",
+                            "content": "",
+                            "tool": "web_search",
+                            "ok": False,
+                            "round": round_index,
+                            "message_id": message_id,
+                        })
+        except Exception as e:
+            logger.error(
+                "[agent_response] 联网增强异常（已降级）: agent=%s, error=%s",
+                agent_name, e, exc_info=True,
+            )
+            await emit_process(
+                phase="search",
+                content=f"联网异常（已降级）: {str(e)[:160]}",
+                level="error",
+                agent_name=agent_name,
+                round_index=round_index,
             )
 
         # ---- 组装消息（群信息 + 总结 + 历史 + 当前） ----
@@ -1360,6 +1813,17 @@ async def agent_node(state: GroupChatState) -> Dict[str, Any]:
             f"你是「{agent_name}」，以上群成员之一。请严格按照你的角色设定发言，"
             f"不要扮演其他角色，不要替其他成员说话。"
         )
+        # 私聊模式：避免「群聊讨论」措辞，强调一问一答
+        chat_type = str(state.get("chat_type") or group_context.get("chat_type") or "group")
+        if chat_type == "private" or group_topic == "自由对话" or len(agents) <= 1:
+            group_intro = (
+                f"===== 一对一对话 =====\n"
+                f"对话主题：{group_topic or '自由对话'}\n"
+                f"你是「{agent_name}」，正在与用户单独聊天。\n"
+                f"请以角色身份直接回应用户，不要自问自答，不要开启多角色讨论。"
+            )
+            if group_scenario:
+                group_intro += f"\n场景：{group_scenario}\n"
         messages.append({"role": "user", "content": group_intro})
 
         # FP11：将 summary_context（L1/L2/L3 摘要）注入上下文
@@ -1393,15 +1857,41 @@ async def agent_node(state: GroupChatState) -> Dict[str, Any]:
                 if not isinstance(m, dict) or "content" not in m:
                     continue
                 messages.append(m)
+
+        # 联网结果作为独立上下文注入，避免写进最终气泡正文
+        if web_search_text:
+            messages.append({
+                "role": "user",
+                "content": (
+                    "以下是刚才联网检索到的参考资料，请结合角色身份合理引用，"
+                    "不要编造未出现的事实；可简要标注来源标题：\n\n"
+                    f"{web_search_text}"
+                ),
+            })
+            logger.info(
+                "[agent_response] 已将联网资料注入 messages | agent=%s, len=%d",
+                agent_name, len(web_search_text),
+            )
+
         messages.append({"role": "user", "content": user_message})
 
         full_content_parts: List[str] = []
 
         try:
             logger.info(
-                "Agent 节点：开始为 %s 生成回复（system_prompt 长度=%d）",
+                "Agent 节点：开始为 %s 生成回复（system_prompt 长度=%d, web=%s）",
                 agent_name,
                 len(system_prompt),
+                "yes" if web_search_text else "no",
+            )
+            await emit_process(
+                phase="llm",
+                content=(
+                    f"开始调用 LLM"
+                    f"{' · 已注入联网结果' if web_search_text else ''}"
+                ),
+                agent_name=agent_name,
+                round_index=round_index,
             )
 
             # ---- 流式调用 LLM（网络异常自动重试一次） ----
@@ -1409,6 +1899,29 @@ async def agent_node(state: GroupChatState) -> Dict[str, Any]:
             llm_base_url = agent_def.get("llm_base_url", "")
             llm_api_key = agent_def.get("llm_api_key", "")
             llm_provider = agent_def.get("llm_provider", "")
+            sync_tts_mode = _needs_sync_tts(
+                agent_def,
+                avatar_drive=bool(state.get("avatar_drive", False)),
+            )
+
+            if sync_tts_mode and stream_queue:
+                await stream_queue.put({
+                    "agent_name": agent_name,
+                    "type": "tts_pending",
+                    "content": "",
+                    "round": round_index,
+                    "message_id": message_id,
+                })
+                await emit_process(
+                    phase="tts",
+                    content="等待 LLM 全文完成后合成语音…",
+                    agent_name=agent_name,
+                    round_index=round_index,
+                )
+                logger.info(
+                    "Agent 节点：%s 启用 LiteAvatar 同步 TTS（avatar_drive=True）",
+                    agent_name,
+                )
 
             last_error = None
             for attempt in range(2):
@@ -1424,7 +1937,7 @@ async def agent_node(state: GroupChatState) -> Dict[str, Any]:
                     ):
                         if text:
                             full_content_parts.append(text)
-                            if stream_queue:
+                            if stream_queue and not sync_tts_mode:
                                 await stream_queue.put({
                                     "agent_name": agent_name,
                                     "content": text,
@@ -1440,13 +1953,39 @@ async def agent_node(state: GroupChatState) -> Dict[str, Any]:
                             "Agent 节点：%s 流式调用中断（%s），1秒后重试...",
                             agent_name, str(e)[:100],
                         )
+                        await emit_process(
+                            phase="llm",
+                            content=f"瞬时错误，重试中: {str(e)[:140]}",
+                            level="warn",
+                            agent_name=agent_name,
+                            round_index=round_index,
+                        )
                         full_content_parts.clear()
                         await asyncio.sleep(1)
                         continue
                     raise
 
-            # ---- 发言结束，推送 done 事件 ----
-            if stream_queue:
+            full_text = "".join(full_content_parts)
+            await emit_process(
+                phase="llm",
+                content=f"LLM 完成 · {len(full_text)} 字",
+                agent_name=agent_name,
+                round_index=round_index,
+            )
+
+            if sync_tts_mode:
+                if not full_text.strip():
+                    raise RuntimeError(f"{agent_name} LLM 返回空文本，无法 TTS")
+                await _publish_sync_reply_with_tts(
+                    agent_name=agent_name,
+                    agent_def=agent_def,
+                    full_text=full_text,
+                    round_index=round_index,
+                    message_id=message_id,
+                    stream_queue=stream_queue,
+                    avatar_drive=bool(state.get("avatar_drive", False)),
+                )
+            elif stream_queue:
                 await stream_queue.put({
                     "agent_name": agent_name,
                     "type": "done",
@@ -1454,7 +1993,6 @@ async def agent_node(state: GroupChatState) -> Dict[str, Any]:
                     "message_id": message_id,
                 })
 
-            full_text = "".join(full_content_parts)
             logger.info(
                 "Agent 节点：%s 回复完成 —— 长度=%d 字符，轮次=%d, message_id=%s",
                 agent_name,
@@ -1462,12 +2000,40 @@ async def agent_node(state: GroupChatState) -> Dict[str, Any]:
                 round_index,
                 message_id,
             )
+            await emit_process(
+                phase="done",
+                content=f"本轮回复结束 · {len(full_text)} 字",
+                agent_name=agent_name,
+                round_index=round_index,
+            )
+
+            # 软反馈：告知 Memory 引擎本轮引用了哪些记忆（失败不影响回复）
+            memory_ids = list(state.get("memory_ids") or [])
+            if memory_ids and full_text.strip():
+                try:
+                    from src.config import BOT_AGENT_URL
+                    from src.mcp_client.client import MCPClient
+                    from src.mcp_client.memory import MemoryClient
+
+                    group_id = (state.get("group_context") or {}).get("group_id") or state.get("thread_id") or ""
+                    if group_id:
+                        mem = MemoryClient(MCPClient(base_url=BOT_AGENT_URL), tenant_id=str(group_id))
+                        ok = await mem.cite(memory_ids, session_id=str(state.get("thread_id") or ""))
+                        logger.info(
+                            "[agent_response] memory_cite %s | agent=%s, ids=%d",
+                            "成功" if ok else "失败", agent_name, len(memory_ids),
+                        )
+                except Exception as cite_err:
+                    logger.warning(
+                        "[agent_response] memory_cite 异常（已忽略）: %s", cite_err,
+                    )
 
             return {
                 "agent_name": agent_name,
                 "content": full_text,
                 "round": round_index,
                 "message_id": message_id,
+                "web_sources": web_sources,
             }
 
         except Exception as e:
@@ -1477,6 +2043,13 @@ async def agent_node(state: GroupChatState) -> Dict[str, Any]:
                 agent_name,
                 str(e),
                 exc_info=True,
+            )
+            await emit_process(
+                phase="error",
+                content=f"回复失败: {str(e)[:200]}",
+                level="error",
+                agent_name=agent_name,
+                round_index=round_index,
             )
             if stream_queue:
                 await stream_queue.put({
@@ -2399,13 +2972,23 @@ async def reflect_node(state: GroupChatState) -> Dict[str, Any]:
                 )
 
     # ================================================================
-    # 2) 判断是否达到最大轮次
+    # 2) 判断是否达到最大轮次 / 一对一禁止续轮
     # ================================================================
-    if round_index >= max_rounds:
+    agents = state.get("agents", [])
+    group_context = state.get("group_context", {}) or {}
+    topic = group_context.get("topic", "") or current_topic
+    chat_type = str(state.get("chat_type") or group_context.get("chat_type") or "group")
+    is_private_chat = chat_type == "private" or len(agents) <= 1 or topic == "自由对话"
+
+    if round_index >= max_rounds or is_private_chat:
         logger.info(
-            "反思节点：已达到最大轮次 %d/%d，should_continue=false",
+            "反思节点：结束本轮讨论 should_continue=false | reason=%s, round=%d/%d, agents=%d, topic=%s, chat_type=%s",
+            "单角色/私聊" if is_private_chat else "已达最大轮次",
             round_index,
             max_rounds,
+            len(agents),
+            topic,
+            chat_type,
         )
         return {
             "should_continue": False,
@@ -2420,8 +3003,9 @@ async def reflect_node(state: GroupChatState) -> Dict[str, Any]:
     # ================================================================
     # 3) 调用 LLM 判断是否需要继续讨论
     # ================================================================
-    should_continue = True  # 默认继续
-    continue_reason = "LLM 判断默认值"
+    # 注意：解析失败时必须默认 False，避免死循环和单人自问自答
+    should_continue = False
+    continue_reason = "默认结束本轮"
 
     try:
         continue_prompt = (
@@ -2458,7 +3042,8 @@ async def reflect_node(state: GroupChatState) -> Dict[str, Any]:
         if continue_response:
             result = _extract_json(continue_response)
             if result and isinstance(result, dict):
-                should_continue = result.get("continue", True)
+                # 兜底：解析失败时默认结束，避免群聊死循环 / 私聊自问自答
+                should_continue = bool(result.get("continue", False))
                 continue_reason = result.get("reason", "LLM 未提供原因")
                 logger.info(
                     "反思节点是否继续回答===========================：LLM 判断 should_continue=%s，原因=%s",
@@ -2466,20 +3051,25 @@ async def reflect_node(state: GroupChatState) -> Dict[str, Any]:
                     continue_reason,
                 )
             else:
-                logger.error("反思节点是否继续回答=======================：继续判断响应中未找到 JSON，默认继续讨论")
-                should_continue = True
-                continue_reason = "LLM 响应格式异常"
+                logger.error(
+                    "反思节点是否继续回答=======================：继续判断响应中未找到 JSON，"
+                    "兜底 should_continue=false（避免死循环）"
+                )
+                should_continue = False
+                continue_reason = "LLM 响应格式异常，兜底结束"
         else:
-            logger.warning("反思节点是否继续回答：继续判断 LLM 返回空，默认继续讨论")
-            should_continue = True
-            continue_reason = "LLM 返回空"
+            logger.warning(
+                "反思节点是否继续回答：继续判断 LLM 返回空，兜底 should_continue=false"
+            )
+            should_continue = False
+            continue_reason = "LLM 返回空，兜底结束"
     except Exception as e:
         logger.error(
-            "反思节点：继续判断 LLM 调用失败: %s，默认继续讨论",
+            "反思节点：继续判断 LLM 调用失败: %s，兜底 should_continue=false",
             str(e),
             exc_info=True,
         )
-        should_continue = True
+        should_continue = False
         continue_reason = f"LLM 调用异常: {str(e)}"
 
     # ---- 计算下一轮轮次 ----

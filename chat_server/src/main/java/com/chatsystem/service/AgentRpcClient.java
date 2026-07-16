@@ -46,7 +46,8 @@ public class AgentRpcClient {
     private int connectTimeout;
 
     private static final int HEARTBEAT_INTERVAL_SEC = 30;
-    private static final String RPC_METHOD = "group_chat";
+    private static final String RPC_METHOD_GROUP = "group_chat";
+    private static final String RPC_METHOD_PRIVATE = "private_chat";
     private static final String RPC_PATH = "/rpc";
     private static final String REQUEST_ID_PREFIX = "req_";
 
@@ -85,36 +86,60 @@ public class AgentRpcClient {
     }
 
     /**
-     * 向 chat_agent 发起流式 JSON-RPC 调用，将响应通过 SseEmitter 推给前端，
-     * 同时写入 Redis 流式缓冲区供断点续流。
+     * 向 chat_agent 发起流式 JSON-RPC 调用。
      *
-     * @param context  上下文数据（由 ContextBuilder 组装）
-     * @param emitter  SSE 发射器
-     * @param messageId 消息 ID（用于断点续流和日志追踪）
+     * <p>messageId 参数实际是 run_id / stream_id，用于断点续流与幂等；
+     * 不要用它覆盖 Agent 输出的 agent_message_id。
      */
     public void streamRpcCall(Map<String, Object> context, SseEmitter emitter, String messageId) {
         String requestId = REQUEST_ID_PREFIX + UUID.randomUUID().toString().substring(0, 8);
         long startTime = System.currentTimeMillis();
         String threadId = context.get("thread_id") != null ? context.get("thread_id").toString() : "unknown";
         String traceId = MDC.get("traceId");
+        String chatType = context.get("chat_type") != null ? context.get("chat_type").toString() : "group";
+        // 按 chat_type 分流：私聊走 private_chat 快路径，群聊走 group_chat
+        String rpcMethod = "private".equalsIgnoreCase(chatType) ? RPC_METHOD_PRIVATE : RPC_METHOD_GROUP;
+        String runId = context.get("run_id") != null ? context.get("run_id").toString() : messageId;
 
         // 从上下文中提取持久化所需字段
         String groupId = context.get("thread_id") != null ? context.get("thread_id").toString() : null;
         String sessionId = context.get("session_id") != null ? context.get("session_id").toString() : null;
+        Integer turnIndex = null;
+        Object turnObj = context.get("turn_index");
+        if (turnObj instanceof Number n) {
+            turnIndex = n.intValue();
+        } else if (turnObj != null) {
+            try {
+                turnIndex = Integer.parseInt(turnObj.toString());
+            } catch (NumberFormatException ignored) {
+                log.warn("[{}] turn_index 非法: {}", traceId, turnObj);
+            }
+        }
 
         // 按 agent_name 累积流式内容
         java.util.Map<String, StringBuilder> agentContentAccumulator = new java.util.LinkedHashMap<>();
 
-        log.info("[{}] 发起 RPC 调用: request_id={}, thread_id={}, messageId={}, method={}",
-                traceId, requestId, threadId, messageId, RPC_METHOD);
+        log.info("[{}] 发起 RPC 调用: request_id={}, thread_id={}, run_id={}, chat_type={}, method={}, sender_name={}, turn_index={}, avatar_drive={}",
+                traceId, requestId, threadId, runId, chatType, rpcMethod,
+                context.getOrDefault("sender_name", ""), turnIndex,
+                context.getOrDefault("avatar_drive", false));
 
-        // 注入 traceId 到 context params（供 chat_agent 日志使用）
+        // 注入 traceId / run_id 到 context params（供 chat_agent 日志与 checkpoint 使用）
         context.put("_traceId", traceId);
         context.put("_messageId", messageId);
+        context.put("run_id", runId);
+        context.put("chat_type", chatType);
+        // avatar_drive：缺省 false，避免关舞台时仍注入 OAC
+        Object driveObj = context.get("avatar_drive");
+        boolean avatarDrive = driveObj instanceof Boolean b
+                ? b
+                : "true".equalsIgnoreCase(String.valueOf(driveObj));
+        context.put("avatar_drive", avatarDrive);
+        log.info("[{}] avatar_drive 归一化: {} → {}", traceId, driveObj, avatarDrive);
 
         RpcRequest rpcRequest = RpcRequest.builder()
                 .jsonrpc("2.0")
-                .method(RPC_METHOD)
+                .method(rpcMethod)
                 .params(context)
                 .id(requestId)
                 .build();
@@ -134,12 +159,17 @@ public class AgentRpcClient {
                     emitter.send(SseEmitter.event().name("ping").data(""));
                     log.debug("[{}] 心跳 ping: request_id={}", traceId, requestId);
                 }
-            } catch (IOException e) {
-                log.warn("[{}] 心跳发送失败: request_id={}, error={}", traceId, requestId, e.getMessage());
+            } catch (Exception e) {
+                log.info("[{}] 心跳发送失败（连接可能已关闭）: request_id={}, error={}",
+                        traceId, requestId, e.getMessage());
                 heartbeatExecutor.shutdownNow();
             }
         }, HEARTBEAT_INTERVAL_SEC, HEARTBEAT_INTERVAL_SEC, TimeUnit.SECONDS);
 
+        final Integer resolvedTurnIndex = turnIndex;
+        // 客户端断开后禁止再 send/complete，避免 IllegalStateException 噪音并把 run 误标 failed
+        final java.util.concurrent.atomic.AtomicBoolean clientGone =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
         try {
             getRestClient().post()
                     .uri(RPC_PATH)
@@ -148,8 +178,8 @@ public class AgentRpcClient {
                     .header("Accept", "application/x-ndjson")
                     .body(rpcRequest)
                     .exchange((clientRequest, clientResponse) -> {
-                        log.info("[{}] RPC 连接已建立: request_id={}, http_status={}",
-                                traceId, requestId, clientResponse.getStatusCode().value());
+                        log.info("[{}] RPC 连接已建立: request_id={}, run_id={}, http_status={}",
+                                traceId, requestId, runId, clientResponse.getStatusCode().value());
 
                         if (!clientResponse.getStatusCode().is2xxSuccessful()) {
                             String errorMsg = String.format("chat_agent 返回非 2xx 状态码: %d",
@@ -157,6 +187,7 @@ public class AgentRpcClient {
                             log.error("[{}] RPC 调用失败: request_id={}, {}", traceId, requestId, errorMsg);
                             safeSendError(emitter, errorMsg, messageId);
                             redisService.setStreamStatus(messageId, "failed");
+                            redisService.updateChatRunField(runId, "status", "failed");
                             return null;
                         }
 
@@ -171,40 +202,61 @@ public class AgentRpcClient {
 
                                 try {
                                     processJsonlLine(line, emitter, requestId, lineCount, messageId,
-                                            agentContentAccumulator, groupId, sessionId);
+                                            agentContentAccumulator, groupId, sessionId, resolvedTurnIndex);
                                 } catch (ClientDisconnectedException e) {
-                                    log.info("[{}] 客户端已断开，停止流读取: messageId={}, lineCount={}",
-                                            traceId, messageId, lineCount);
+                                    clientGone.set(true);
+                                    log.info("[{}] 客户端已断开，停止流读取: run_id={}, lineCount={}",
+                                            traceId, runId, lineCount);
                                     break;
                                 }
                             }
-                            log.info("[{}] RPC 流式响应结束: messageId={}, total_lines={}",
-                                    traceId, messageId, lineCount);
+                            log.info("[{}] RPC 流式响应结束: run_id={}, total_lines={}, client_gone={}",
+                                    traceId, runId, lineCount, clientGone.get());
 
-                            // 流结束后，将累积的 AI 消息持久化到数据库
-                            persistAgentMessages(agentContentAccumulator, groupId, sessionId, traceId);
+                            // 流结束后，将累积的 AI 消息持久化到数据库（即使客户端断开也要落库）
+                            persistAgentMessages(agentContentAccumulator, groupId, sessionId, traceId, resolvedTurnIndex);
                         } catch (IOException e) {
-                            log.error("[{}] 读取 RPC 响应流异常: messageId={}, error={}",
-                                    traceId, messageId, e.getMessage(), e);
-                            safeSendError(emitter, "读取 chat_agent 响应流异常: " + e.getMessage(), messageId);
-                            redisService.setStreamStatus(messageId, "failed");
+                            log.error("[{}] 读取 RPC 响应流异常: run_id={}, error={}",
+                                    traceId, runId, e.getMessage(), e);
+                            if (!clientGone.get()) {
+                                safeSendError(emitter, "读取 chat_agent 响应流异常: " + e.getMessage(), messageId);
+                                redisService.setStreamStatus(messageId, "failed");
+                                redisService.updateChatRunField(runId, "status", "failed");
+                            }
+                            return null;
                         }
 
-                        // 流式推送正常结束
+                        // 正常结束（含客户端中途断开）：标记 done；断开时不再向 emitter 写
                         redisService.setStreamStatus(messageId, "done");
-                        safeSendDone(emitter, requestId);
+                        redisService.updateChatRunField(runId, "status", "done");
+                        if (clientGone.get()) {
+                            safeCompleteQuietly(emitter, requestId);
+                        } else {
+                            safeSendDone(emitter, requestId);
+                        }
                         return null;
                     });
 
         } catch (Exception e) {
-            log.error("[{}] RPC 调用异常: messageId={}, error={}", traceId, messageId, e.getMessage(), e);
-            safeSendError(emitter, "连接 chat_agent 失败: " + e.getMessage(), messageId);
-            redisService.setStreamStatus(messageId, "failed");
+            // 客户端断开引发的 IllegalStateException / broken pipe：降级为 INFO，不标 failed
+            if (clientGone.get() || isEmitterClosedError(e)) {
+                log.info("[{}] RPC 结束时 emitter 已关闭（多为客户端断开）: run_id={}, error={}",
+                        traceId, runId, e.getMessage());
+                redisService.setStreamStatus(messageId, "done");
+                redisService.updateChatRunField(runId, "status", "done");
+                safeCompleteQuietly(emitter, requestId);
+            } else {
+                log.error("[{}] RPC 调用异常: run_id={}, error={}", traceId, runId, e.getMessage(), e);
+                safeSendError(emitter, "连接 chat_agent 失败: " + e.getMessage(), messageId);
+                redisService.setStreamStatus(messageId, "failed");
+                redisService.updateChatRunField(runId, "status", "failed");
+            }
         } finally {
             heartbeatFuture.cancel(false);
             heartbeatExecutor.shutdownNow();
             long elapsed = System.currentTimeMillis() - startTime;
-            log.info("[{}] RPC 调用完成: messageId={}, 耗时 {}ms", traceId, messageId, elapsed);
+            log.info("[{}] RPC 调用完成: run_id={}, chat_type={}, 耗时 {}ms",
+                    traceId, runId, chatType, elapsed);
         }
     }
 
@@ -218,7 +270,7 @@ public class AgentRpcClient {
     @SuppressWarnings("unchecked")
     private void processJsonlLine(String jsonLine, SseEmitter emitter, String requestId, int lineNumber,
                                    String messageId, java.util.Map<String, StringBuilder> accumulator,
-                                   String groupId, String sessionId) {
+                                   String groupId, String sessionId, Integer turnIndex) {
         try {
             Map<String, Object> eventData = objectMapper.readValue(jsonLine, Map.class);
             String traceId = MDC.get("traceId");
@@ -228,12 +280,29 @@ public class AgentRpcClient {
             log.debug("[{}] RPC 行 #{}: type={}, agent_name={}",
                     traceId, lineNumber, eventType, agentName);
 
-            // 累积 AI 消息内容（chunk / tool_result 类型）
-            if ("chunk".equals(eventType) || "tool_result".equals(eventType)) {
+            // 累积 AI 消息内容：仅 chunk / sync_reply 进入正文
+            // tool_result / web_sources / memory_refs 等增强元数据不入库，避免污染气泡
+            if ("chunk".equals(eventType)) {
                 Object contentObj = eventData.get("content");
                 if (contentObj != null) {
                     accumulator.computeIfAbsent(agentName, k -> new StringBuilder())
                             .append(contentObj.toString());
+                }
+            } else if ("tool_call".equals(eventType)
+                    || "tool_result".equals(eventType)
+                    || "web_sources".equals(eventType)
+                    || "memory_refs".equals(eventType)
+                    || "scrape_job".equals(eventType)
+                    || "process".equals(eventType)) {
+                log.info("[{}] 增强事件透传: type={}, agent={}, keys={}",
+                        traceId, eventType, agentName, eventData.keySet());
+            }
+
+            // LiteAvatar 同步模式：TTS 完成后一次性出字
+            if ("sync_reply".equals(eventType) && agentName != null && !"unknown".equals(agentName)) {
+                String syncContent = eventData.getOrDefault("content", "").toString().trim();
+                if (!syncContent.isEmpty()) {
+                    accumulator.put(agentName, new StringBuilder(syncContent));
                 }
             }
 
@@ -248,7 +317,11 @@ public class AgentRpcClient {
                         aiMsg.setSenderType("AGENT");
                         aiMsg.setSenderName(agentName);
                         aiMsg.setContent(accumulatedContent);
-                        // 使用 chat_agent 生成的消息 ID
+                        // 同一用户 turn 内的 AI 回复共享 turn_index，避免 round 自增漂移
+                        if (turnIndex != null && turnIndex > 0) {
+                            aiMsg.setRound(turnIndex);
+                        }
+                        // 使用 chat_agent 生成的消息 ID（agent_message_id）
                         String chatMsgId = eventData.getOrDefault("message_id", "").toString();
                         aiMsg.setChatMessageId(chatMsgId);
                         messageService.saveMessage(aiMsg);
@@ -263,8 +336,9 @@ public class AgentRpcClient {
                         redisMsg.put("chat_message_id", chatMsgId);
                         redisService.appendGroupMessage(groupId, redisMsg);
 
-                        log.info("[{}] AI 消息已持久化(done): agent={}, group_id={}, chat_message_id={}, 内容长度={}",
-                                traceId, agentName, groupId, chatMsgId, accumulatedContent.length());
+                        log.info("[{}] AI 消息已持久化(done): agent={}, group_id={}, agent_message_id={}, turn={}, db_id={}, 内容长度={}",
+                                traceId, agentName, groupId, chatMsgId, aiMsg.getRound(), aiMsg.getId(),
+                                accumulatedContent.length());
                     } catch (Exception e) {
                         log.error("[{}] AI 消息持久化失败(done): agent={}, error={}",
                                 traceId, agentName, e.getMessage(), e);
@@ -304,7 +378,7 @@ public class AgentRpcClient {
                 }
             }
 
-            // ---- FP11：summary 事件 → 持久化 L2 摘要 + L3 综述 ----
+            // ---- FP11：summary 事件 → 持久化 L2 摘要 + L3 综述（失败不影响主回复） ----
             if ("summary".equals(eventType) && groupId != null) {
                 try {
                     // L2 话题摘要列表
@@ -317,8 +391,13 @@ public class AgentRpcClient {
                                 Map<String, Object> l2Map = (Map<String, Object>) item;
                                 String topic = l2Map.getOrDefault("topic", "未命名话题").toString();
                                 String roundRange = l2Map.getOrDefault("round_range", "").toString();
-                                String l2Json = objectMapper.writeValueAsString(l2Map);
-                                summaryService.triggerL2Summary(groupId, topic, roundRange, l2Json);
+                                try {
+                                    String l2Json = objectMapper.writeValueAsString(l2Map);
+                                    summaryService.triggerL2Summary(groupId, topic, roundRange, l2Json);
+                                } catch (Exception l2Ex) {
+                                    log.error("[{}] 单条 L2 持久化失败（继续）: topic={}, error={}",
+                                            traceId, topic, l2Ex.getMessage());
+                                }
                             }
                         }
                     }
@@ -326,7 +405,12 @@ public class AgentRpcClient {
                     // L3 全局综述
                     Object l3Obj = eventData.get("l3_overview");
                     if (l3Obj instanceof String && !((String) l3Obj).isEmpty()) {
-                        summaryService.saveL3Overview(groupId, (String) l3Obj);
+                        try {
+                            summaryService.saveL3Overview(groupId, (String) l3Obj);
+                        } catch (Exception l3Ex) {
+                            log.error("[{}] L3 持久化失败（不影响主回复）: error={}",
+                                    traceId, l3Ex.getMessage());
+                        }
                     }
 
                     log.info("[{}] summary 持久化完成: group_id={}, l2_count={}, l3={}",
@@ -334,27 +418,66 @@ public class AgentRpcClient {
                             (l2Obj instanceof List ? ((List<?>) l2Obj).size() : 0),
                             (l3Obj instanceof String && !((String) l3Obj).isEmpty() ? "已保存" : "跳过"));
                 } catch (Exception e) {
-                    log.error("[{}] summary 持久化失败: group_id={}, error={}",
+                    log.error("[{}] summary 持久化失败（不影响主回复）: group_id={}, error={}",
                             traceId, groupId, e.getMessage(), e);
                 }
             }
 
-            // 注入 messageId 到事件
-            eventData.put("message_id", messageId);
+            // sync_reply 的 PCM：浏览器主播音路径尽量保留，便于音画分离时直接播；
+            // 过大仍剥离，前端改走 /api/voice/tts，避免 SSE Broken pipe。
+            if ("sync_reply".equals(eventType)) {
+                Object audio = eventData.get("audio_base64");
+                if (audio != null) {
+                    int audioLen = audio.toString().length();
+                    boolean browserPlayback = Boolean.TRUE.equals(eventData.get("browser_playback"))
+                            || Boolean.TRUE.equals(eventData.get("playback_fallback"));
+                    // 约 3MB Base64，覆盖常见回复；超长再剥离
+                    int maxKeepChars = browserPlayback ? 3_000_000 : 0;
+                    if (!browserPlayback || audioLen > maxKeepChars) {
+                        eventData.remove("audio_base64");
+                        eventData.put("audio_omitted", true);
+                        eventData.put("audio_omitted_chars", audioLen);
+                        log.info("[{}] sync_reply 已剥离 audio_base64（{} 字符, browser_playback={}）",
+                                traceId, audioLen, browserPlayback);
+                    } else {
+                        log.info("[{}] sync_reply 保留 audio_base64 供浏览器播音（{} 字符）",
+                                traceId, audioLen);
+                    }
+                }
+            }
+
+            // 保留 Agent 的 agent_message_id；另注入 stream/run id，避免互相覆盖导致 L1 关联断裂
+            Object agentMessageId = eventData.get("message_id");
+            eventData.put("stream_message_id", messageId);
+            eventData.put("run_id", messageId);
+            if (agentMessageId != null && !agentMessageId.toString().isBlank()) {
+                eventData.put("agent_message_id", agentMessageId.toString());
+                // 前端历史逻辑读 message_id；对 done/round_end 保留 agent id，其余用 stream id 做续流标记
+                if (!"done".equals(eventType) && !"round_end".equals(eventType) && !"sync_reply".equals(eventType)) {
+                    eventData.put("message_id", messageId);
+                }
+            } else {
+                eventData.put("message_id", messageId);
+            }
 
             SseEmitter.SseEventBuilder eventBuilder = SseEmitter.event()
                     .name("message")
                     .data(eventData, MediaType.APPLICATION_JSON);
             emitter.send(eventBuilder);
 
-            // 写入 Redis 流式缓冲区（供 FP14 断点续流）
-            redisService.appendStreamChunk(messageId, jsonLine);
+            // 写入 Redis 流式缓冲区（供 FP14 断点续流）——存增强后的事件（无大音频）
+            try {
+                redisService.appendStreamChunk(messageId, objectMapper.writeValueAsString(eventData));
+            } catch (Exception e) {
+                redisService.appendStreamChunk(messageId, jsonLine);
+            }
 
         } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
             log.warn("[{}] JSONL 解析失败: line={}, error={}", MDC.get("traceId"), lineNumber, e.getMessage());
             safeRawSend(emitter, jsonLine);
         } catch (IOException | IllegalStateException e) {
-            log.debug("[{}] SSE 发送失败 (客户端断开): line={}", MDC.get("traceId"), lineNumber);
+            log.info("[{}] SSE 发送失败 (客户端断开): line={}, error={}",
+                    MDC.get("traceId"), lineNumber, e.getMessage());
             throw new ClientDisconnectedException();
         }
     }
@@ -368,7 +491,8 @@ public class AgentRpcClient {
      * 正常情况下所有 AI 消息已在收到 done 事件时分段持久化，此方法只在异常流程中生效。
      */
     private void persistAgentMessages(java.util.Map<String, StringBuilder> accumulator,
-                                       String groupId, String sessionId, String traceId) {
+                                       String groupId, String sessionId, String traceId,
+                                       Integer turnIndex) {
         if (groupId == null || groupId.isEmpty()) {
             log.warn("[{}] 无法持久化 AI 消息: groupId 为空", traceId);
             return;
@@ -386,6 +510,9 @@ public class AgentRpcClient {
                 aiMsg.setSenderType("AGENT");
                 aiMsg.setSenderName(agentName);
                 aiMsg.setContent(content);
+                if (turnIndex != null && turnIndex > 0) {
+                    aiMsg.setRound(turnIndex);
+                }
                 messageService.saveMessage(aiMsg);
 
                 // 同步写 Redis 群聊热数据，确保下次 ContextBuilder 能查到这段 agent 回复
@@ -413,13 +540,24 @@ public class AgentRpcClient {
 
     private void safeSendError(SseEmitter emitter, String errorMsg, String messageId) {
         try {
-            Map<String, String> errorData = new java.util.LinkedHashMap<>();
+            // 写入 ChatRun.error，供 recover / 前端重试读取
+            try {
+                redisService.updateChatRunField(messageId, "status", "failed");
+                redisService.updateChatRunField(messageId, "error", errorMsg != null ? errorMsg : "unknown");
+            } catch (Exception ignored) {
+                log.warn("[{}] 写入 ChatRun 失败信息异常: run_id={}", MDC.get("traceId"), messageId);
+            }
+            Map<String, Object> errorData = new java.util.LinkedHashMap<>();
             errorData.put("error", errorMsg);
             errorData.put("message_id", messageId);
+            errorData.put("run_id", messageId);
+            errorData.put("retryable", true);
             emitter.send(SseEmitter.event().name("error").data(errorData, MediaType.APPLICATION_JSON));
-            log.debug("[{}] 已发送 SSE error 事件: {}", MDC.get("traceId"), errorMsg);
-        } catch (IOException e) {
-            log.warn("[{}] SSE error 事件发送失败: {}", MDC.get("traceId"), e.getMessage());
+            log.warn("[{}] 已发送 SSE error 事件: run_id={}, error={}",
+                    MDC.get("traceId"), messageId, errorMsg);
+        } catch (Exception e) {
+            // IllegalStateException: emitter 已 complete；IOException: broken pipe
+            log.info("[{}] SSE error 事件发送跳过（连接已关闭）: {}", MDC.get("traceId"), e.getMessage());
         }
     }
 
@@ -427,19 +565,47 @@ public class AgentRpcClient {
         try {
             Map<String, String> doneData = new java.util.LinkedHashMap<>();
             doneData.put("message", "流式推送结束");
+            doneData.put("request_id", requestId);
             emitter.send(SseEmitter.event().name("done").data(doneData, MediaType.APPLICATION_JSON));
             emitter.complete();
             log.debug("[{}] 已发送 SSE done 事件: request_id={}", MDC.get("traceId"), requestId);
-        } catch (IOException e) {
-            log.warn("[{}] SSE done 事件发送失败: request_id={}", MDC.get("traceId"), e.getMessage());
+        } catch (Exception e) {
+            log.info("[{}] SSE done 发送跳过（连接已关闭）: request_id={}, error={}",
+                    MDC.get("traceId"), requestId, e.getMessage());
+            safeCompleteQuietly(emitter, requestId);
         }
+    }
+
+    /** 客户端已断开：只 complete，不再 send */
+    private void safeCompleteQuietly(SseEmitter emitter, String requestId) {
+        try {
+            emitter.complete();
+            log.debug("[{}] SSE emitter 静默 complete: request_id={}", MDC.get("traceId"), requestId);
+        } catch (Exception e) {
+            log.debug("[{}] SSE emitter complete 忽略: request_id={}, error={}",
+                    MDC.get("traceId"), requestId, e.getMessage());
+        }
+    }
+
+    private static boolean isEmitterClosedError(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            String msg = t.getMessage() != null ? t.getMessage() : "";
+            if (t instanceof IllegalStateException && msg.contains("already completed")) {
+                return true;
+            }
+            if (msg.contains("Broken pipe") || msg.contains("disconnected client")
+                    || msg.contains("AsyncRequestNotUsable")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void safeRawSend(SseEmitter emitter, String rawData) {
         try {
             emitter.send(SseEmitter.event().name("message").data(rawData, MediaType.APPLICATION_JSON));
-        } catch (IOException ex) {
-            log.warn("[{}] SSE 原始数据发送失败: {}", MDC.get("traceId"), ex.getMessage());
+        } catch (Exception ex) {
+            log.info("[{}] SSE 原始数据发送跳过（连接已关闭）: {}", MDC.get("traceId"), ex.getMessage());
         }
     }
 

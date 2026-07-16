@@ -44,6 +44,18 @@ const router = createRouter({
       component: () => import('../views/MemoryView.vue'),
       meta: { requiresAuth: true },
     },
+    {
+      path: '/scrapling',
+      name: 'Scrapling',
+      component: () => import('../views/ScraplingView.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
+      path: '/digital-humans',
+      name: 'DigitalHumans',
+      component: () => import('../views/DigitalHumanManagerView.vue'),
+      meta: { requiresAuth: true },
+    },
     { path: '/', redirect: '/chat' },
   ],
 });

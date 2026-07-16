@@ -14,9 +14,13 @@ const client = axios.create({
   },
 });
 
-/** 请求拦截器：记录每次请求的方法和 URL，方便调试追踪 */
+/** 请求拦截器：自动附加登录 Token */
 client.interceptors.request.use(
   (config) => {
+    const token = localStorage.getItem('auth_token');
+    if (token) {
+      config.headers.Authorization = `Bearer ${token}`;
+    }
     console.log(`[API 请求] ${config.method?.toUpperCase()} ${config.url}`);
     return config;
   },

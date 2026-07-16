@@ -9,6 +9,7 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 /**
@@ -100,6 +101,15 @@ public class GlobalExceptionHandler {
     }
 
     /**
+     * SSE 客户端断开（Broken pipe）——不要再写 ApiResponse JSON，否则会二次报 Content-Type 冲突。
+     */
+    @ExceptionHandler(AsyncRequestNotUsableException.class)
+    public ResponseEntity<Void> handleAsyncRequestNotUsable(AsyncRequestNotUsableException ex) {
+        log.info("SSE/异步请求客户端已断开: {}", ex.getMessage());
+        return ResponseEntity.status(HttpStatus.NO_CONTENT).build();
+    }
+
+    /**
      * 处理所有未被上述处理器捕获的未知异常
      *
      * <p>这是最底层的兜底处理。记录完整堆栈信息到日志便于排查，
@@ -110,6 +120,14 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiResponse<Void>> handleGenericException(Exception ex) {
+        // 嵌套的断开类异常也不要按 500 JSON 回写 SSE
+        if (ex instanceof AsyncRequestNotUsableException
+                || (ex.getCause() instanceof AsyncRequestNotUsableException)
+                || (ex.getMessage() != null && ex.getMessage().contains("Broken pipe"))) {
+            log.info("忽略客户端断开类异常: type={}, message={}",
+                    ex.getClass().getSimpleName(), ex.getMessage());
+            return ResponseEntity.status(HttpStatus.NO_CONTENT).build();
+        }
         log.error("未捕获的服务内部异常: type={}, message={}",
                 ex.getClass().getSimpleName(), ex.getMessage(), ex);
         return ResponseEntity

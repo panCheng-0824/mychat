@@ -13,7 +13,6 @@ import lombok.NoArgsConstructor;
 public class ModelConfigView {
 
     private Long id;
-    private String sessionId;
     private String name;
     private String provider;
     private String model;
@@ -25,12 +24,15 @@ public class ModelConfigView {
     private Integer isDefault;
     /** 模型类型：text / embedding / asr / tts */
     private String modelType;
+    /** TTS Speaker 选项（| 分隔） */
+    private String ttsSpeakerOptions;
+    /** TTS 默认 Speaker */
+    private String ttsSpeaker;
     private String createdAt;
 
     public static ModelConfigView from(ModelConfig config) {
         ModelConfigView view = new ModelConfigView();
         view.setId(config.getId());
-        view.setSessionId(config.getSessionId());
         view.setName(config.getName());
         view.setProvider(config.getProvider());
         view.setModel(config.getModel());
@@ -39,6 +41,8 @@ public class ModelConfigView {
         view.setApiKeyMasked(maskApiKey(config.getApiKey()));
         view.setIsDefault(config.getIsDefault() != null ? config.getIsDefault() : 0);
         view.setModelType(config.getModelType() != null ? config.getModelType() : "text");
+        view.setTtsSpeakerOptions(config.getTtsSpeakerOptions() != null ? config.getTtsSpeakerOptions() : "");
+        view.setTtsSpeaker(config.getTtsSpeaker() != null ? config.getTtsSpeaker() : "");
         view.setCreatedAt(config.getCreatedAt());
         return view;
     }

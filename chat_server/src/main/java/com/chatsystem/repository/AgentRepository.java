@@ -47,6 +47,12 @@ public class AgentRepository {
             agent.setPersonality(getColumnSafe(rs, "personality"));
             agent.setCharType(getColumnSafe(rs, "char_type"));
             agent.setModelConfigId(getColumnLongSafe(rs, "model_config_id"));
+            agent.setAsrModelConfigId(getColumnLongSafe(rs, "asr_model_config_id"));
+            agent.setTtsModelConfigId(getColumnLongSafe(rs, "tts_model_config_id"));
+            agent.setTtsSpeaker(getColumnSafe(rs, "tts_speaker"));
+            agent.setLive2dModel(getColumnSafe(rs, "live2d_model"));
+            agent.setAvatarEngine(getColumnSafe(rs, "avatar_engine"));
+            agent.setDigitalHumanId(getColumnSafe(rs, "digital_human_id"));
             agent.setIsDefault(getColumnIntSafe(rs, "is_default"));
             agent.setCreatedAt(rs.getString("created_at"));
             return agent;
@@ -79,8 +85,8 @@ public class AgentRepository {
     /** 插入新角色（含新增字段） */
     public int insert(Agent agent) {
         String sql = "INSERT INTO agents (session_id, name, system_prompt, tags, " +
-                "avatar, nickname, gender, birth_date, hobbies, personality, char_type, model_config_id, is_default, created_at) " +
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+                "avatar, nickname, gender, birth_date, hobbies, personality, char_type, model_config_id, asr_model_config_id, tts_model_config_id, tts_speaker, live2d_model, avatar_engine, digital_human_id, is_default, created_at) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
         KeyHolder keyHolder = new GeneratedKeyHolder();
         int rows = jdbcTemplate.update(connection -> {
@@ -102,6 +108,20 @@ public class AgentRepository {
             } else {
                 ps.setNull(i++, java.sql.Types.INTEGER);
             }
+            if (agent.getAsrModelConfigId() != null) {
+                ps.setLong(i++, agent.getAsrModelConfigId());
+            } else {
+                ps.setNull(i++, java.sql.Types.INTEGER);
+            }
+            if (agent.getTtsModelConfigId() != null) {
+                ps.setLong(i++, agent.getTtsModelConfigId());
+            } else {
+                ps.setNull(i++, java.sql.Types.INTEGER);
+            }
+            ps.setString(i++, agent.getTtsSpeaker() != null ? agent.getTtsSpeaker() : "");
+            ps.setString(i++, agent.getLive2dModel() != null ? agent.getLive2dModel() : "");
+            ps.setString(i++, agent.getAvatarEngine() != null ? agent.getAvatarEngine() : "live2d");
+            ps.setString(i++, agent.getDigitalHumanId() != null ? agent.getDigitalHumanId() : "");
             ps.setInt(i++, agent.getIsDefault() != null ? agent.getIsDefault() : 0);
             ps.setString(i++, agent.getCreatedAt());
             return ps;
@@ -114,23 +134,39 @@ public class AgentRepository {
         return rows;
     }
 
-    /** 按 session_id 查询（可选过滤 charType） */
+    /** 查询全部 AI 角色（全局共享） */
+    public List<Agent> findAiAgents() {
+        return jdbcTemplate.query(
+            "SELECT * FROM agents WHERE char_type = 'AI' OR char_type IS NULL OR char_type = '' ORDER BY created_at DESC",
+            new AgentRowMapper());
+    }
+
+    /** 查询指定用户的 USER 角色 */
+    public List<Agent> findUserAgents(String username) {
+        return jdbcTemplate.query(
+            "SELECT * FROM agents WHERE session_id = ? AND char_type = 'USER' ORDER BY created_at DESC",
+            new AgentRowMapper(), username);
+    }
+
+    /** 按 session_id 查询（兼容旧调用，USER 类型使用） */
     public List<Agent> findAll(String sessionId) {
         if (sessionId != null && !sessionId.isEmpty()) {
             return jdbcTemplate.query(
                 "SELECT * FROM agents WHERE session_id = ? ORDER BY created_at DESC",
                 new AgentRowMapper(), sessionId);
         }
-        return jdbcTemplate.query(
-            "SELECT * FROM agents ORDER BY created_at DESC",
-            new AgentRowMapper());
+        return findAiAgents();
     }
 
-    /** 按 session_id + charType 查询（用于区分 AI 和用户角色） */
+    /** 按用户 + charType 查询 */
     public List<Agent> findBySessionAndType(String sessionId, String charType) {
-        return jdbcTemplate.query(
-            "SELECT * FROM agents WHERE session_id = ? AND char_type = ? ORDER BY created_at DESC",
-            new AgentRowMapper(), sessionId, charType);
+        if ("AI".equalsIgnoreCase(charType)) {
+            return findAiAgents();
+        }
+        if ("USER".equalsIgnoreCase(charType)) {
+            return findUserAgents(sessionId);
+        }
+        return findAll(sessionId);
     }
 
     public Optional<Agent> findById(Long id) {
@@ -146,10 +182,26 @@ public class AgentRepository {
         return result.isEmpty() ? Optional.empty() : Optional.of(result.get(0));
     }
 
+    /** AI 角色名称全局唯一校验 */
+    public Optional<Agent> findAiByName(String name) {
+        List<Agent> result = jdbcTemplate.query(
+            "SELECT * FROM agents WHERE name = ? AND (char_type = 'AI' OR char_type IS NULL OR char_type = '')",
+            new AgentRowMapper(), name);
+        return result.isEmpty() ? Optional.empty() : Optional.of(result.get(0));
+    }
+
+    /** 统计全局 AI 角色数量 */
+    public long countAiAgents() {
+        Long c = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM agents WHERE char_type = 'AI' OR char_type IS NULL OR char_type = ''",
+                Long.class);
+        return c != null ? c : 0;
+    }
+
     /** 更新角色（含新字段） */
     public int update(Agent agent) {
         String sql = "UPDATE agents SET name=?, system_prompt=?, tags=?, " +
-                "avatar=?, nickname=?, gender=?, birth_date=?, hobbies=?, personality=?, char_type=?, model_config_id=?, is_default=? WHERE id=?";
+                "avatar=?, nickname=?, gender=?, birth_date=?, hobbies=?, personality=?, char_type=?, model_config_id=?, asr_model_config_id=?, tts_model_config_id=?, tts_speaker=?, live2d_model=?, avatar_engine=?, digital_human_id=?, is_default=? WHERE id=?";
         int rows = jdbcTemplate.update(sql,
                 agent.getName(), agent.getSystemPrompt(), agent.getTags(),
                 agent.getAvatar() != null ? agent.getAvatar() : "",
@@ -160,6 +212,12 @@ public class AgentRepository {
                 agent.getPersonality() != null ? agent.getPersonality() : "",
                 agent.getCharType() != null ? agent.getCharType() : "AI",
                 agent.getModelConfigId(),
+                agent.getAsrModelConfigId(),
+                agent.getTtsModelConfigId(),
+                agent.getTtsSpeaker() != null ? agent.getTtsSpeaker() : "",
+                agent.getLive2dModel() != null ? agent.getLive2dModel() : "",
+                agent.getAvatarEngine() != null ? agent.getAvatarEngine() : "live2d",
+                agent.getDigitalHumanId() != null ? agent.getDigitalHumanId() : "",
                 agent.getIsDefault() != null ? agent.getIsDefault() : 0,
                 agent.getId());
         if (rows > 0) {

@@ -129,18 +129,43 @@ class MemoryClient:
         budget_tokens: int = 2000,
     ) -> str:
         """
-        注入记忆到 Agent 上下文。
+        注入记忆到 Agent 上下文（兼容旧接口，只返回文本）。
 
-        Args:
-            session_id: 会话标识
-            project: 项目标签（可选）
-            context: 当前上下文（可选，用于提升注入精度）
-            budget_tokens: token 预算上限
+        新代码请优先使用 inject_detail，以拿到 memory_ids 做引用展示。
+        """
+        detail = await self.inject_detail(
+            session_id=session_id,
+            project=project,
+            context=context,
+            budget_tokens=budget_tokens,
+        )
+        return detail.get("injected_text", "") if isinstance(detail, dict) else ""
+
+    async def inject_detail(
+        self,
+        session_id: str,
+        project: str = "",
+        context: str = "",
+        budget_tokens: int = 2000,
+    ) -> dict:
+        """
+        注入记忆并返回完整结构。
 
         Returns:
-            str: 格式化注入文本，失败返回空字符串
+            {
+              "injected_text": str,
+              "memory_ids": list[str],
+              "status": "ok"|"cold_start"|"error",
+            }
         """
+        fallback = {"injected_text": "", "memory_ids": [], "status": "error"}
         try:
+            logger.info(
+                "memory_inject 调用开始: tenant=%s, session=%s, project=%s, "
+                "context_len=%d, budget_tokens=%d",
+                self.tenant_id, session_id, project or "-",
+                len(context or ""), budget_tokens,
+            )
             result_text = await self._mcp.call_tool("memory_inject", {
                 "tenant_id": self.tenant_id,
                 "session_id": session_id,
@@ -149,16 +174,29 @@ class MemoryClient:
                 "budget_tokens": budget_tokens,
             })
             data = json.loads(result_text)
-            if isinstance(data, dict):
-                return data.get("injected_text", "")
-            logger.warning("memory_inject 返回非 dict 类型: %s", type(data).__name__)
-            return ""
+            if not isinstance(data, dict):
+                logger.warning("memory_inject 返回非 dict: %s", type(data).__name__)
+                return fallback
+            ids = data.get("memory_ids") or []
+            if not isinstance(ids, list):
+                ids = []
+            status = data.get("status") or "ok"
+            text = data.get("injected_text") or ""
+            logger.info(
+                "memory_inject 完成: tenant=%s, status=%s, ids=%d, text_len=%d",
+                self.tenant_id, status, len(ids), len(text),
+            )
+            return {
+                "injected_text": text,
+                "memory_ids": [str(x) for x in ids if x],
+                "status": status,
+            }
         except json.JSONDecodeError:
             logger.error("memory_inject 响应 JSON 解析失败")
-            return ""
+            return fallback
         except Exception as e:
-            logger.error("memory_inject 调用异常: %s", e)
-            return ""
+            logger.error("memory_inject 调用异常: %s", e, exc_info=True)
+            return {**fallback, "error": str(e)}
 
     # ------------------------------------------------------------------
     # memory_cite

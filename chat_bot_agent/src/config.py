@@ -5,6 +5,7 @@ chat_bot_agent 配置管理模块
 """
 
 import os
+import sys
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -24,3 +25,14 @@ REDIS_PORT: int = int(os.getenv("REDIS_PORT", "6379"))
 REDIS_PASSWORD: str = os.getenv("REDIS_PASSWORD", "pc0824tq")
 REDIS_DATABASE: int = int(os.getenv("REDIS_DATABASE", os.getenv("REDIS_DB", "0")))
 REDIS_TIMEOUT: float = float(os.getenv("REDIS_TIMEOUT", "5"))
+
+# Scrapling 网页抓取配置
+SCRAPLING_ENABLED: bool = os.getenv("SCRAPLING_ENABLED", "true").lower() in ("1", "true", "yes")
+SCRAPLING_DEFAULT_MODE: str = os.getenv("SCRAPLING_DEFAULT_MODE", "http")
+SCRAPLING_DEFAULT_TIMEOUT: int = int(os.getenv("SCRAPLING_DEFAULT_TIMEOUT", "30"))
+SCRAPLING_MAX_CONTENT_LENGTH: int = int(os.getenv("SCRAPLING_MAX_CONTENT_LENGTH", "12000"))
+# macOS 默认用本机 Chrome，免下载 Patchright/Playwright 浏览器（约 150MB+）
+_SCRAPLING_REAL_CHROME_DEFAULT = "true" if sys.platform == "darwin" else "false"
+SCRAPLING_REAL_CHROME: bool = os.getenv(
+    "SCRAPLING_REAL_CHROME", _SCRAPLING_REAL_CHROME_DEFAULT
+).lower() in ("1", "true", "yes")

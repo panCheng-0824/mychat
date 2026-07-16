@@ -4,8 +4,10 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vue-tsc -b && vite build",
+    "copy-live2d": "node scripts/copy-live2d-resources.mjs",
+    "dev": "npm run copy-live2d && vite",
+    "build": "npm run copy-live2d && vite build",
+    "typecheck": "vue-tsc -b",
     "preview": "vite preview"
   },
   "dependencies": {

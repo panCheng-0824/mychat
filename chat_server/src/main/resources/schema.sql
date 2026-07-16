@@ -43,6 +43,12 @@ CREATE TABLE IF NOT EXISTS agents (
     personality     TEXT    DEFAULT '',
     char_type       TEXT    DEFAULT 'AI',
     model_config_id INTEGER,
+    asr_model_config_id INTEGER,
+    tts_model_config_id INTEGER,
+    tts_speaker         TEXT    DEFAULT '',
+    live2d_model      TEXT    DEFAULT '',
+    avatar_engine     TEXT    DEFAULT 'live2d',
+    digital_human_id  TEXT    DEFAULT '',
     is_default      INTEGER DEFAULT 0,
     silence_phrases TEXT    DEFAULT '',
     created_at      TEXT    NOT NULL
@@ -58,6 +64,8 @@ CREATE TABLE IF NOT EXISTS groups (
     name            TEXT    NOT NULL,
     topic           TEXT    NOT NULL,
     scenario        TEXT,
+    -- chat_type: group=多角色群聊, private=一对一私聊（不再仅靠 topic=自由对话 判断）
+    chat_type       TEXT    NOT NULL DEFAULT 'group',
     max_parallel_responders INTEGER DEFAULT 3,
     history_message_limit   INTEGER DEFAULT 10,
     created_at      TEXT    NOT NULL
@@ -100,6 +108,8 @@ CREATE TABLE IF NOT EXISTS model_configs (
     base_url        TEXT    NOT NULL,
     api_key         TEXT    NOT NULL,
     model_type      TEXT    DEFAULT 'text',
+    tts_speaker_options TEXT DEFAULT '',
+    tts_speaker         TEXT DEFAULT '',
     is_default      INTEGER DEFAULT 0,
     created_at      TEXT    NOT NULL
 );
@@ -169,3 +179,83 @@ CREATE TABLE IF NOT EXISTS memory_tenant_configs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_memory_tenant_status ON memory_tenant_configs(status);
+
+-- ------------------------------------------------------------
+-- 表12: scrape_tasks · 网页抓取任务（按用户隔离）
+-- ------------------------------------------------------------
+-- config_json 存储完整任务配置（含 URL、模式、选择器、storage_state 等）
+CREATE TABLE IF NOT EXISTS scrape_tasks (
+    id              TEXT    NOT NULL PRIMARY KEY,
+    username        TEXT    NOT NULL,
+    name            TEXT    NOT NULL,
+    tab             TEXT    NOT NULL,
+    config_json     TEXT    NOT NULL,
+    created_at      TEXT    NOT NULL,
+    updated_at      TEXT    NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_scrape_tasks_user ON scrape_tasks(username, updated_at DESC);
+
+-- ------------------------------------------------------------
+-- 表13: scrape_login_profiles · 站点登录配置（按用户隔离）
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS scrape_login_profiles (
+    id                      TEXT    NOT NULL PRIMARY KEY,
+    username                TEXT    NOT NULL,
+    site_name               TEXT    NOT NULL,
+    login_url               TEXT    NOT NULL,
+    config_json             TEXT    NOT NULL,
+    auth_updated_at         INTEGER NOT NULL DEFAULT 0,
+    refresh_interval_hours  INTEGER NOT NULL DEFAULT 168,
+    created_at              TEXT    NOT NULL,
+    updated_at              TEXT    NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_scrape_login_profiles_user ON scrape_login_profiles(username, updated_at DESC);
+
+-- ------------------------------------------------------------
+-- 表14: digital_humans · 数字人角色卡（按用户隔离）
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS digital_humans (
+    id                  TEXT    NOT NULL PRIMARY KEY,
+    username            TEXT    NOT NULL,
+    code                TEXT    NOT NULL,
+    name                TEXT    NOT NULL,
+    description         TEXT    DEFAULT '',
+    preview_url         TEXT    DEFAULT '',
+    tags                TEXT    DEFAULT '',
+
+    engine              TEXT    NOT NULL DEFAULT 'liteavatar',
+    avatar_name         TEXT    NOT NULL,
+    provider            TEXT    NOT NULL DEFAULT 'modelscope',
+    provider_repo       TEXT    DEFAULT 'HumanAIGC-Engineering/LiteAvatarGallery',
+
+    fps                 INTEGER NOT NULL DEFAULT 25,
+    use_gpu             INTEGER NOT NULL DEFAULT 0,
+    enable_fast_mode    INTEGER NOT NULL DEFAULT 0,
+    debug               INTEGER NOT NULL DEFAULT 0,
+    sample_rate         INTEGER NOT NULL DEFAULT 24000,
+
+    auto_download       INTEGER NOT NULL DEFAULT 1,
+    cache_in_memory     INTEGER NOT NULL DEFAULT 0,
+    online              INTEGER NOT NULL DEFAULT 0,
+    enabled             INTEGER NOT NULL DEFAULT 1,
+
+    agent_id            INTEGER,
+    is_default          INTEGER NOT NULL DEFAULT 0,
+    sort_order          INTEGER NOT NULL DEFAULT 0,
+
+    resource_status     TEXT    NOT NULL DEFAULT 'missing',
+    cache_status        TEXT    NOT NULL DEFAULT 'none',
+    last_error          TEXT    DEFAULT '',
+
+    created_at          TEXT    NOT NULL,
+    updated_at          TEXT    NOT NULL,
+    last_online_at      TEXT    DEFAULT '',
+    last_used_at        TEXT    DEFAULT '',
+
+    UNIQUE(username, code),
+    UNIQUE(username, avatar_name)
+);
+
+CREATE INDEX IF NOT EXISTS idx_digital_humans_user ON digital_humans(username, enabled, online);

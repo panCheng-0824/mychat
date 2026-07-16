@@ -31,6 +31,7 @@ from src.config import (
 from src.engine.expert import init_expert_engine, get_expert_engine
 from src.mcp.server import router as mcp_router
 from src.a2a.server import router as a2a_router
+from src.scrape_service.api import router as scrapling_router
 
 # 配置日志：格式包含时间、traceId、模块、级别、消息内容
 logging.basicConfig(
@@ -149,7 +150,7 @@ async def _cleanup_memory_engines() -> None:
 # 创建 FastAPI 应用实例
 app = FastAPI(
     title="ChatBotAgent",
-    description="智能聊天群的外挂专家服务 —— 提供 MCP 工具集合（网络搜索、数值计算、Memory 记忆管理）与 A2A 任务执行",
+    description="智能聊天群的外挂专家服务 —— 提供 MCP 工具集合（网络搜索、数值计算、Memory 记忆管理、Scrapling 网页抓取）与 A2A 任务执行",
     version="1.0.0",
     lifespan=lifespan,
 )
@@ -173,6 +174,9 @@ app.include_router(mcp_router)
 # 注册 A2A 路由器（/a2a 路径）
 app.include_router(a2a_router)
 
+# 注册 Scrapling REST API（/api/scrapling 路径）
+app.include_router(scrapling_router)
+
 
 @app.get("/health")
 async def health_check() -> dict[str, str]:
@@ -190,10 +194,14 @@ async def health_check() -> dict[str, str]:
     except RuntimeError:
         engine_status = "degraded"
 
+    from src.scrape_service.service import get_scrapling_status
+    scrapling_status = get_scrapling_status()
+
     return {
         "status": "ok",
         "version": "1.0.0",
         "engine": engine_status,
+        "scrapling": scrapling_status,
     }
 
 

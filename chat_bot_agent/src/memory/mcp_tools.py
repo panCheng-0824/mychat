@@ -330,30 +330,96 @@ async def memory_search(tenant_id: str, query: str, top_k: int = 5,
 
 async def memory_inject(tenant_id: str, session_id: str, project: str = "",
                          context: str = "", budget_tokens: int = 2000) -> str:
-    """会话启动时注入记忆到 Agent 上下文。"""
+    """
+    会话启动时注入记忆到 Agent 上下文。
+
+    改进点：
+      - 尊重 budget_tokens（按字符近似裁剪）
+      - 优先保留 persona / preference 类记忆
+      - 返回 memory_ids 供前端引用展示
+      - 详细日志便于用 run 上下文排查
+    """
     if not _shared_llm_client:
         return _error("Memory 引擎未初始化")
     if not tenant_id or not session_id:
         return _error("缺少必填参数：tenant_id、session_id")
-    # 第二个迭代实现完整的 inject_select + search 逻辑
-    # 当前：搜索历史记忆并返回简要摘要（比完全空返回好）
+
+    # 字符预算：粗略按 1 token ≈ 1.5 汉字/字符，下限 400
+    try:
+        budget = int(budget_tokens) if budget_tokens else 2000
+    except (TypeError, ValueError):
+        budget = 2000
+    budget = max(400, min(budget, 8000))
+    max_chars = int(budget * 1.5)
+    top_k = 8
+
+    logger.info(
+        "memory_inject 开始: tenant=%s, session=%s, project=%s, "
+        "context_len=%d, budget_tokens=%d, max_chars=%d",
+        tenant_id, session_id, project or "-",
+        len(context or ""), budget, max_chars,
+    )
+
     try:
         pipeline = await _get_search_pipeline(tenant_id)
-        results = await pipeline.search(query=context or session_id, top_k=5, score_threshold=2.0)
+        query = (context or project or session_id).strip()
+        results = await pipeline.search(query=query, top_k=top_k, score_threshold=2.0)
         memory_list = results.get("results", []) if isinstance(results, dict) else []
         if not memory_list:
-            return json.dumps({"injected_text": "", "memory_ids": [], "status": "cold_start"}, ensure_ascii=False)
-        # 简单拼接记忆摘要（完整的 inject_select Prompt 会在后续迭代中实现）
-        parts = []
-        ids = []
-        for m in memory_list[:5]:
-            parts.append(f"- [{m.get('type', '?')}] {m.get('title', '')}: {m.get('summary', '')}")
-            ids.append(m.get("memory_id", ""))
-        injected = "## 历史相关记忆\n\n" + "\n".join(parts) if parts else ""
-        return json.dumps({"injected_text": injected, "memory_ids": ids, "status": "ok"}, ensure_ascii=False)
+            logger.info("memory_inject 冷启动: tenant=%s, session=%s", tenant_id, session_id)
+            return json.dumps(
+                {"injected_text": "", "memory_ids": [], "status": "cold_start"},
+                ensure_ascii=False,
+            )
+
+        # 人物/偏好类记忆优先（私聊好用化）
+        def _rank_key(m: dict) -> tuple:
+            t = str(m.get("type", "")).lower()
+            persona_boost = 0 if t in ("persona", "preference", "profile", "人物", "偏好") else 1
+            score = m.get("total") or m.get("score") or m.get("relevance") or 0
+            try:
+                score_f = -float(score)
+            except (TypeError, ValueError):
+                score_f = 0.0
+            return (persona_boost, score_f)
+
+        memory_list = sorted(memory_list, key=_rank_key)
+
+        parts: list[str] = []
+        ids: list[str] = []
+        used = 0
+        header = "## 历史相关记忆\n\n"
+        used += len(header)
+
+        for m in memory_list:
+            mid = str(m.get("memory_id", "") or "")
+            line = f"- [{m.get('type', '?')}] {m.get('title', '')}: {m.get('summary', '')}\n"
+            if used + len(line) > max_chars:
+                logger.info(
+                    "memory_inject 达到预算停止追加: used=%d, max_chars=%d, kept=%d",
+                    used, max_chars, len(parts),
+                )
+                break
+            parts.append(line.rstrip("\n"))
+            if mid:
+                ids.append(mid)
+            used += len(line)
+
+        injected = header + "\n".join(parts) if parts else ""
+        logger.info(
+            "memory_inject 完成: tenant=%s, kept=%d, ids=%s, text_len=%d",
+            tenant_id, len(parts), ids[:5], len(injected),
+        )
+        return json.dumps(
+            {"injected_text": injected, "memory_ids": ids, "status": "ok"},
+            ensure_ascii=False,
+        )
     except Exception as e:
         logger.error("memory_inject 执行失败: %s", e, exc_info=True)
-        return json.dumps({"injected_text": "", "memory_ids": [], "status": "error"}, ensure_ascii=False)
+        return json.dumps(
+            {"injected_text": "", "memory_ids": [], "status": "error"},
+            ensure_ascii=False,
+        )
 
 
 async def memory_cite(tenant_id: str, memory_ids: list, session_id: str) -> str:

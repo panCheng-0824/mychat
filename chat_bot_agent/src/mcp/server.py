@@ -12,6 +12,8 @@ MCP 服务端（Model Context Protocol）
   - memory_inject：会话启动时注入历史记忆到上下文
   - memory_cite：Agent 显式引用记忆，更新引用计数
   - memory_status：查询会话/租户记忆状态
+  - scrapling_fetch：抓取网页内容
+  - scrapling_select：CSS 结构化提取
 
 MCP 协议交互方式（JSON-RPC 风格）：
   请求：
@@ -253,6 +255,59 @@ async def _handle_tool_call(params: dict[str, Any]) -> JSONResponse:
             tenant_id = arguments.get("tenant_id", "")
             session_id = arguments.get("session_id", "")
             result_text = await memory_status(tenant_id, session_id)
+
+        elif tool_name == "scrapling_fetch":
+            from src.mcp.tools.scrapling import scrapling_fetch
+
+            url = arguments.get("url", "")
+            if not url:
+                return JSONResponse(
+                    status_code=400,
+                    content={"error": "scrapling_fetch 工具缺少必填参数 url"},
+                )
+            result_text = await scrapling_fetch(
+                url=url,
+                mode=arguments.get("mode"),
+                output=arguments.get("output", "text"),
+                css_selector=arguments.get("css_selector"),
+                headless=arguments.get("headless", True),
+                solve_cloudflare=arguments.get("solve_cloudflare", False),
+                network_idle=arguments.get("network_idle", True),
+                timeout=arguments.get("timeout"),
+                max_length=arguments.get("max_length"),
+                cookies=arguments.get("cookies"),
+                storage_state=arguments.get("storage_state"),
+                real_chrome=arguments.get("real_chrome"),
+            )
+
+        elif tool_name == "scrapling_select":
+            from src.mcp.tools.scrapling import scrapling_select
+
+            url = arguments.get("url", "")
+            selectors = arguments.get("selectors", {})
+            if not url:
+                return JSONResponse(
+                    status_code=400,
+                    content={"error": "scrapling_select 工具缺少必填参数 url"},
+                )
+            if not selectors or not isinstance(selectors, dict):
+                return JSONResponse(
+                    status_code=400,
+                    content={"error": "scrapling_select 工具缺少必填参数 selectors（对象）"},
+                )
+            result_text = await scrapling_select(
+                url=url,
+                selectors=selectors,
+                mode=arguments.get("mode"),
+                multiple=arguments.get("multiple", False),
+                headless=arguments.get("headless", True),
+                solve_cloudflare=arguments.get("solve_cloudflare", False),
+                network_idle=arguments.get("network_idle", True),
+                timeout=arguments.get("timeout"),
+                cookies=arguments.get("cookies"),
+                storage_state=arguments.get("storage_state"),
+                real_chrome=arguments.get("real_chrome"),
+            )
 
         else:
             # 兜底：理论上不会走到这里（已在上面校验）
