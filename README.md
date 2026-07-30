@@ -95,6 +95,7 @@ mychat/
 │   │   └── chat_local_mac.yaml      # Mac 独立全链路调试用
 │   ├── launch.sh             # macOS 启动脚本 → streamer_only
 │   └── src/                  # 引擎与 handlers（权重/模型不入库）
+├── 小潼/                     # 数字人「小潼」素材（封面 + 推介视频）
 ├── docs/                     # 设计文档
 ├── docker-compose.yml        # 中间件 + 四服务编排（不含 OAC）
 ├── .env.example
@@ -104,6 +105,7 @@ mychat/
 不入库的本地产物（见 `.gitignore`）：
 
 - `OpenAvatarChat/venv`、`models/`、`resource/avatar/*`、LiteAvatar `weights/`（需本机下载）
+- `小潼/*.mov`（推介视频约 93MB，过大不入库；封面图已纳入版本管理）
 - `virtual_streamer/`（实验目录）
 
 ## 快速开始（macOS）
