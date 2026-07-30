@@ -1,5 +1,5 @@
 /**
- * 智能聊天群 - Vue 应用入口
+ * 潼潼的工作室 - Vue 应用入口
  * L3 沉浸体验 — GSAP + Lenis 平滑滚动
  */
 import { createApp } from 'vue';

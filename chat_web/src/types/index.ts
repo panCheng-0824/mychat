@@ -46,6 +46,8 @@ export interface DigitalHuman {
   use_gpu?: number;
   enableFastMode?: number;
   enable_fast_mode?: number;
+  liveactPlayThreshold?: number;
+  liveact_play_threshold?: number;
   autoDownload?: number;
   auto_download?: number;
   cacheInMemory?: number;
@@ -58,10 +60,21 @@ export interface DigitalHuman {
   resource_status?: string;
   cacheStatus?: string;
   cache_status?: string;
+  memoryStatus?: string;
+  memory_status?: 'loaded' | 'loading' | 'unloaded' | string;
+  memoryLabel?: string;
+  memory_label?: string;
+  loadedInMemory?: boolean;
+  loaded_in_memory?: boolean;
   lastError?: string;
   last_error?: string;
   isOnline?: boolean;
   is_online?: boolean;
+  oac_up?: boolean;
+  instance_online?: boolean;
+  resource_exists?: boolean;
+  status_label?: string;
+  verified_at?: string;
   createdAt?: string;
   updated_at?: string;
 }
@@ -81,6 +94,22 @@ export interface ModelConfig {
   ttsSpeakerOptions?: string;
   /** TTS 默认 Speaker */
   ttsSpeaker?: string;
+  /** TTS 工作模式：clone / preset */
+  ttsMode?: string;
+  /** TTS 风格指令（preset 模式） */
+  ttsInstruct?: string;
+  /** TTS 语言（preset 模式） */
+  ttsLanguage?: string;
+  createdAt?: string;
+}
+
+/** TTS 克隆音色（绑定到 TTS 模型配置） */
+export interface TtsVoice {
+  id: number;
+  modelConfigId: number;
+  name: string;
+  refAudioUrl: string;
+  refText: string;
   createdAt?: string;
 }
 
@@ -146,7 +175,7 @@ export interface ProcessTraceEvent {
 export interface SseChunk {
   agent_name: string;
   content: string;
-  type: 'chunk' | 'tool_call' | 'tool_result' | 'done' | 'round_end' | 'summary' | 'system_reminder' | 'error' | 'recovered' | 'silence' | 'tts_pending' | 'sync_reply' | 'web_sources' | 'memory_refs' | 'scrape_job' | 'process';
+  type: 'chunk' | 'tool_call' | 'tool_result' | 'done' | 'round_end' | 'summary' | 'system_reminder' | 'error' | 'recovered' | 'silence' | 'web_sources' | 'memory_refs' | 'scrape_job' | 'process';
   round: number;
   chunk_seq?: number;
   message_id?: string;

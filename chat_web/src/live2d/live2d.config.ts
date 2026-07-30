@@ -1,5 +1,5 @@
 /**
- * Live2D 数字人配置 — CubismSdkForWeb 示例模型目录
+ * Live2D 数字人配置 — 示例模型目录
  * 模型资源位于 public/live2d/Resources/{id}/
  */
 import { ModelDir } from './sdk/lappdefine';

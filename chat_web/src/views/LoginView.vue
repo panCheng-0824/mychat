@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue';
+import { ref, onMounted, onBeforeUnmount } from 'vue';
 import { useRouter } from 'vue-router';
 import { useAuthStore } from '../stores/authStore';
 import { useMeteorShower } from '../composables/useMeteorShower';
@@ -14,8 +14,40 @@ const loading = ref(false);
 const mounted = ref(false);
 const authPageRef = ref<HTMLElement | null>(null);
 
+// ── 标题随机抖动 ────────────────────────────────────────
+const TITLE = '潼潼的工作室';
+const jittering = ref(new Set<number>());
+let _jitterTimer: ReturnType<typeof setInterval> | null = null;
+
+function triggerJitter() {
+  // 随机选 1 个字符（约 30% 概率选 2 个）
+  const count = Math.random() < 0.3 ? 2 : 1;
+  const indices = new Set<number>();
+  while (indices.size < count) {
+    indices.add(Math.floor(Math.random() * TITLE.length));
+  }
+  for (const i of indices) jittering.value.add(i);
+  // 动画结束后移除
+  setTimeout(() => {
+    for (const i of indices) jittering.value.delete(i);
+  }, 520);
+}
+
+function startJitter() {
+  // 随机间隔 2s ~ 4s 触发
+  _jitterTimer = setInterval(triggerJitter, 2000 + Math.random() * 2000);
+}
+
+function stopJitter() {
+  if (_jitterTimer) { clearInterval(_jitterTimer); _jitterTimer = null; }
+}
+
 useMeteorShower(authPageRef);
-onMounted(() => { requestAnimationFrame(() => { mounted.value = true; }); });
+onMounted(() => {
+  requestAnimationFrame(() => { mounted.value = true; });
+  startJitter();
+});
+onBeforeUnmount(stopJitter);
 
 async function handleLogin() {
   error.value = '';
@@ -50,8 +82,9 @@ async function handleLogin() {
         </svg>
       </div>
       <h1 class="auth-card__title">
-        <span v-for="(char, i) in '智能聊天群'.split('')" :key="i"
+        <span v-for="(char, i) in TITLE.split('')" :key="i"
               class="auth-card__char"
+              :class="{ 'auth-card__char--jitter': jittering.has(i) }"
               :style="{ animationDelay: (0.3 + i * 0.06) + 's' }">{{ char }}</span>
       </h1>
       <p class="auth-card__subtitle">多角色 AI 群聊学习平台</p>
@@ -156,9 +189,23 @@ async function handleLogin() {
   opacity: 0;
   animation: charIn 0.4s var(--ease-spring) forwards;
 }
+.auth-card__char--jitter {
+  animation: charIn 0.4s var(--ease-spring) forwards, jitter 0.5s var(--ease-out);
+}
+
 @keyframes charIn {
   from { opacity: 0; transform: translateY(10px); }
   to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes jitter {
+  0%   { transform: translateY(0) scale(1); }
+  15%  { transform: translateY(-6px) scale(1.12); }
+  30%  { transform: translateY(2px) scale(0.95); }
+  45%  { transform: translateY(-4px) scale(1.06); }
+  60%  { transform: translateY(1px) scale(0.98); }
+  75%  { transform: translateY(-2px) scale(1.02); }
+  100% { transform: translateY(0) scale(1); }
 }
 
 .auth-card__subtitle {

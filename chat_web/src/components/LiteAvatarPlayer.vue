@@ -34,6 +34,10 @@ interface DhStatus {
   resourceStatus?: string;
   is_online?: boolean;
   isOnline?: boolean;
+  resource_exists?: boolean;
+  resourceExists?: boolean;
+  resource_status?: string;
+  resourceStatus?: string;
   oac_up?: boolean;
   oacUp?: boolean;
   oac_base_url?: string;
@@ -76,7 +80,7 @@ const liteavatarName = computed(
 
 const playerUrl = computed(
   () =>
-    `${oacBase.replace(/\/$/, '')}/display?v=lip-gate-2&embedded=1&dh=${encodeURIComponent(digitalHumanId.value || 'default')}&n=${frameNonce.value}`,
+    `${oacBase.replace(/\/$/, '')}/display?v=dh-instance-2&embedded=1&dh=${encodeURIComponent(digitalHumanId.value || 'default')}&n=${frameNonce.value}`,
 );
 
 const frameRef = ref<HTMLIFrameElement | null>(null);
@@ -165,6 +169,8 @@ const statusLabel = computed(() => {
       return `可注入 · ${sessions.value.length}`;
     case 'waiting_webrtc':
       return 'WebRTC 未连';
+    case 'offline':
+      return '实例未注册';
     case 'injector_missing':
       return 'Injector 未加载';
     case 'oac_down':
@@ -180,6 +186,8 @@ const injectLabel = computed(() => {
       return `就绪 (${sessions.value.length})`;
     case 'waiting_webrtc':
       return '等 WebRTC';
+    case 'offline':
+      return '未上线';
     case 'injector_missing':
       return 'Handler 未加载';
     case 'oac_down':
@@ -190,7 +198,7 @@ const injectLabel = computed(() => {
 });
 
 const statusTone = computed(() => {
-  if (switchError.value || injectState.value === 'oac_down') return 'err';
+  if (switchError.value || injectState.value === 'oac_down' || injectState.value === 'offline') return 'err';
   if (injectState.value === 'ready') return 'ok';
   if (switching.value || injectState.value === 'waiting_webrtc' || injectState.value === 'injector_missing') {
     return 'warn';
@@ -209,19 +217,82 @@ async function ensureBoundAvatarOnline() {
     switchError.value = '该角色未绑定数字人';
     return;
   }
+  if (switching.value) return;
   switching.value = true;
   switchError.value = '';
   try {
-    await client.post(`/digital-humans/${id}/online`);
+    // 已在 OAC 实例表上线则跳过，避免聊天页每次 mount 再跑耗时 online，
+    // 也避免 frameNonce++ 重载 iframe 占满 concurrent_limit（双窗口会互相挤掉）。
+    try {
+      const { data: statusData } = await client.get(`/digital-humans/${id}/status`);
+      const st = (statusData as { data?: Record<string, unknown> })?.data
+        ?? (statusData as Record<string, unknown>);
+      if (st?.instance_online === true || st?.is_online === true) {
+        dhStatus.value = st as typeof dhStatus.value;
+        return;
+      }
+    } catch {
+      // status 失败时仍尝试 online
+    }
+
+    const { data } = await client.post(`/digital-humans/${id}/online`, null, {
+      timeout: 180000,
+    });
+    const payload = (data as { data?: Record<string, unknown>; message?: string })?.data
+      ?? (data as Record<string, unknown>);
+    if (payload?.auto_download_started) {
+      switchError.value = String(payload.message || '资源下载中，完成后将自动重试上线…');
+      await waitResourceReadyAndRetryOnline(id);
+      return;
+    }
+    // 仅首次真正上线后刷新 iframe，让 display 带上最新 dh
     frameNonce.value += 1;
     await refreshStatus();
   } catch (e: unknown) {
     const err = e as { response?: { data?: { message?: string } }; message?: string };
-    switchError.value =
-      err?.response?.data?.message || err?.message || '切换数字人形象失败';
+    const raw = err?.response?.data?.message || err?.message || '切换数字人形象失败';
+    if (/上限|max_instances|concurrency|No available|无空闲|已满/i.test(String(raw))) {
+      switchError.value =
+        `${raw}。当前最多同时展示 2 路数字人：请关闭其他窗口的数字人画面，或先在数字人管理页下线不用的实例。`;
+    } else {
+      switchError.value = String(raw);
+    }
   } finally {
     switching.value = false;
   }
+}
+
+/** 自动下载触发后轮询 status，资源就绪再重试上线 */
+async function waitResourceReadyAndRetryOnline(id: string) {
+  const maxAttempts = 60;
+  for (let i = 0; i < maxAttempts; i++) {
+    await new Promise((r) => setTimeout(r, 3000));
+    try {
+      const { data } = await client.get(`/digital-humans/${id}/status`);
+      const payload = (data as { data?: DhStatus & { resource_status?: string; resourceStatus?: string } })?.data
+        ?? (data as DhStatus & { resource_status?: string; resourceStatus?: string });
+      dhStatus.value = payload || null;
+      const rs = String(payload?.resource_status || payload?.resourceStatus || '');
+      if (rs === 'ready' || payload?.resource_exists || (payload as { resourceExists?: boolean })?.resourceExists) {
+        switchError.value = '';
+        switching.value = true;
+        await client.post(`/digital-humans/${id}/online`, null, { timeout: 180000 });
+        // 下载完成后才首次建连，刷新 iframe
+        frameNonce.value += 1;
+        await refreshStatus();
+        return;
+      }
+      if (rs === 'error') {
+        switchError.value = '自动下载失败，请到数字人管理页查看';
+        return;
+      }
+      switchError.value = `资源下载中…（${i + 1}/${maxAttempts}）`;
+    } catch (e: unknown) {
+      const err = e as { message?: string };
+      switchError.value = err?.message || '等待下载时出错';
+    }
+  }
+  switchError.value = '等待资源下载超时，请稍后重试上线';
 }
 
 async function refreshStatus() {

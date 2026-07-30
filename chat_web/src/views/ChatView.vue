@@ -4,7 +4,7 @@
  * 微信风格气泡 + 消息分组 + 流式渲染
  */
 import { ref, reactive, computed, onMounted, onUnmounted, nextTick, watch } from 'vue';
-import { useRoute, onBeforeRouteLeave } from 'vue-router';
+import { useRoute, useRouter, onBeforeRouteLeave } from 'vue-router';
 import client from '../api/client';
 import { useChatStore } from '../stores/chatStore';
 import { useSSE } from '../composables/useSSE';
@@ -27,7 +27,10 @@ import {
 const store = useChatStore();
 const sse = useSSE();
 const route = useRoute();
+const router = useRouter();
 let loadSeq = 0;
+/** 群聊卡片单/双击判定：单击=文字，双击=语音orb模式 */
+let cardClickTimer: ReturnType<typeof setTimeout> | null = null;
 const messagesEl = ref<HTMLElement | null>(null);
 const chatInputRef = ref<InstanceType<typeof ChatInput> | null>(null);
 const mentionPanelRef = ref<InstanceType<typeof MentionPanel> | null>(null);
@@ -36,6 +39,7 @@ const historyScrollReady = ref(false);
 
 const groups = ref<Group[]>([]);
 const activeGroupId = ref('');
+const sidebarCollapsed = ref(false);
 const loadingMessages = ref(false);
 const showMention = ref(false);
 const mentionFilter = ref('');
@@ -110,66 +114,6 @@ const streamingAgentNames = computed(() => [...store.streamingAgents]);
 
 const STAGE_VISIBLE_KEY = 'free_chat_stage_visible';
 const showCharacterStage = ref(localStorage.getItem(STAGE_VISIBLE_KEY) !== '0');
-
-/**
- * 浏览器播音 + 口型对齐：
- * defer 时先 arm 侦测 → 注入 OAC → lip-ready 后再播；避免服务端提前注入导致口型落后。
- */
-function playSyncReplyAudio(opts: {
-  audioBase64: string;
-  sampleRate: number;
-  content: string;
-  oacInjected: boolean;
-  deferOacInject: boolean;
-  liteavatarName: string;
-  agentName: string;
-}) {
-  cancelLipSyncPlayback();
-  const start = () => {
-    if (opts.audioBase64) {
-      void playServerPcm(opts.audioBase64, opts.sampleRate);
-    } else if (opts.content?.trim()) {
-      onAgentReplyDone(opts.content);
-    }
-  };
-
-  const dhId = (
-    freeChatAgent.value?.digitalHumanId ||
-    (freeChatAgent.value as { digital_human_id?: string } | null)?.digital_human_id ||
-    ''
-  ).trim();
-
-  if (opts.deferOacInject && opts.audioBase64 && dhId) {
-    console.log('[Chat] 对齐注入口型后再播音', { dhId, agent: opts.agentName });
-    // 必须先 arm，再 inject，避免错过口型起步帧
-    armLipSyncPlayback(start, 3200);
-    void client
-      .post(`/digital-humans/${dhId}/inject-audio`, {
-        audio_base64: opts.audioBase64,
-        sample_rate: opts.sampleRate,
-        text: opts.content || '',
-        avatar_name: opts.liteavatarName || undefined,
-        agent_name: opts.agentName || undefined,
-      })
-      .then(() => {
-        console.log('[Chat] 口型注入已提交，等待 lip-ready');
-      })
-      .catch((e: unknown) => {
-        console.warn('[Chat] 口型注入失败，直接播音', e);
-        cancelLipSyncPlayback();
-        start();
-      });
-    return;
-  }
-
-  if (opts.oacInjected) {
-    console.log('[Chat] 等待口型就绪后再播音（已注入）');
-    armLipSyncPlayback(start, 3200);
-    return;
-  }
-
-  start();
-}
 
 function toggleCharacterStage() {
   showCharacterStage.value = !showCharacterStage.value;
@@ -255,6 +199,15 @@ function backToList() {
   store.setCurrentGroup('');
 }
 
+function toggleSidebar() {
+  sidebarCollapsed.value = !sidebarCollapsed.value;
+}
+
+function goVoiceMode() {
+  if (!activeGroupId.value) return;
+  router.push(`/voice?groupId=${activeGroupId.value}`);
+}
+
 // ============ 初始化 ============
 async function refreshGroupList() {
   try {
@@ -332,6 +285,22 @@ async function loadMyPersonaForGroup(groupId: string) {
       activePersonaName.value = active ? (active.nickname || active.name) : '';
     }
   } catch (e) { console.error(e); }
+}
+
+// ============ 群聊卡片单/双击：单击=文字，双击=语音orb模式 ============
+function handleGroupClick(groupId: string) {
+  if (cardClickTimer) {
+    // 300ms 内第二次点击 → 双击 → 语音模式
+    clearTimeout(cardClickTimer);
+    cardClickTimer = null;
+    router.push(`/voice?groupId=${groupId}`);
+  } else {
+    // 第一次点击 → 等待 300ms，未连击则走文字模式
+    cardClickTimer = setTimeout(() => {
+      cardClickTimer = null;
+      loadGroup(groupId);
+    }, 300);
+  }
 }
 
 // ============ 加载群聊 ============
@@ -454,31 +423,6 @@ async function handleSendMessage(text: string) {
           onAgentReplyDone(content);
         },
         // 方案一：浏览器播音；defer 时由前端注入口型并对齐
-        onSyncAudio: ({
-          audioBase64,
-          sampleRate,
-          content,
-          oacInjected,
-          deferOacInject,
-          liteavatarName,
-          agentName,
-        }) => {
-          console.log('[Chat] sync_reply 浏览器播音', {
-            oacInjected,
-            deferOacInject,
-            sampleRate,
-            hasPcm: !!audioBase64,
-          });
-          playSyncReplyAudio({
-            audioBase64,
-            sampleRate,
-            content,
-            oacInjected,
-            deferOacInject: !!deferOacInject,
-            liteavatarName: liteavatarName || '',
-            agentName: agentName || '',
-          });
-        },
       },
     });
   } catch (e) {
@@ -730,10 +674,22 @@ watch(() => route.path, (path, prev) => {
 <template>
   <div class="chat-layout chat-layout--wechat" :class="{ 'chat-layout--has-active': !!activeGroupId }">
     <!-- 左侧会话列表（微信 PC 左栏） -->
-    <aside class="group-sidebar">
+    <aside class="group-sidebar" :class="{ 'group-sidebar--collapsed': sidebarCollapsed }">
+      <!-- 折叠态：单独的展开按钮 -->
+      <button
+        v-if="sidebarCollapsed"
+        class="sidebar-expand-btn"
+        @click="toggleSidebar"
+        title="展开会话列表"
+      >
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+        </svg>
+      </button>
+
       <div class="group-sidebar__header">
         <div class="group-sidebar__toolbar">
-          <span class="group-sidebar__title">群聊</span>
+          <span class="group-sidebar__title">潼潼的聊天屋</span>
           <router-link to="/groups/create" class="group-sidebar__add" title="新建群聊">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
           </router-link>
@@ -748,7 +704,7 @@ watch(() => route.path, (path, prev) => {
           v-for="g in filteredGroups" :key="g.groupId"
           class="group-item"
           :class="{ 'group-item--active': g.groupId === activeGroupId }"
-          @click="loadGroup(g.groupId)"
+          @click="handleGroupClick(g.groupId)"
         >
           <GroupAvatarGrid
             :members="getGroupAvatarMembers(g)"
@@ -761,6 +717,13 @@ watch(() => route.path, (path, prev) => {
             </div>
             <div class="group-item__row group-item__row--preview">
               <span class="group-item__preview">{{ getGroupPreview(g) }}</span>
+              <span class="group-item__voice-hint" title="双击进入语音对话模式">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                </svg>
+                双击语音
+              </span>
               <button class="group-item__action" @click.stop="handleDeleteGroup(g)" title="删除群聊">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
               </button>
@@ -787,6 +750,21 @@ watch(() => route.path, (path, prev) => {
           </button>
           <h2 class="chat-topbar__title">{{ topbarTitle }}</h2>
           <div class="chat-topbar__actions">
+            <!-- 侧栏折叠 -->
+            <button
+              class="topbar-icon-btn"
+              :class="{ 'topbar-icon-btn--active': sidebarCollapsed }"
+              @click="toggleSidebar"
+              :title="sidebarCollapsed ? '展开会话列表' : '收起会话列表'"
+            >
+              <svg v-if="sidebarCollapsed" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>
+              </svg>
+              <svg v-else width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="18" height="18" rx="2"/>
+                <path d="M10 3v18"/>
+              </svg>
+            </button>
             <button
               v-if="isFreeChat"
               class="topbar-icon-btn"
@@ -830,7 +808,7 @@ watch(() => route.path, (path, prev) => {
         <template v-else>
           <div v-for="(grp, gi) in groupedMessages()" :key="gi" class="msg-group" :class="{ 'msg-group--user': grp.senderType === 'USER' }" :style="grp.senderType === 'AGENT' ? { '--role-h': roleHue(grp.senderName) } : undefined">
             <div v-if="grp.senderType === 'AGENT'" class="msg-group__header">
-              <span class="msg-group__avatar" :style="getAgentAvatar(grp.senderName) ? { backgroundImage: `url(${getAgentAvatar(grp.senderName)})`, backgroundSize: 'cover' } : { background: avatarGradient(grp.senderName) }">
+              <span class="msg-group__avatar" :style="getAgentAvatar(grp.senderName) ? { backgroundImage: `url(${getAgentAvatar(grp.senderName)})`, backgroundSize: 'cover' } : { background: avatarGradient(grp.senderName) }" @dblclick="goVoiceMode" title="双击进入语音对话模式">
                 <img v-if="getAgentAvatar(grp.senderName)" :src="getAgentAvatar(grp.senderName)" :alt="grp.senderName" class="msg-group__avatar-img" />
                 <span v-else>{{ grp.senderName.charAt(0) }}</span>
               </span>
@@ -838,7 +816,7 @@ watch(() => route.path, (path, prev) => {
             </div>
             <div v-else class="msg-group__header msg-group__header--user">
               <span class="msg-group__name">{{ grp.senderName }}</span>
-              <span class="msg-group__avatar" :style="getAgentAvatar(grp.senderName) ? { backgroundImage: `url(${getAgentAvatar(grp.senderName)})`, backgroundSize: 'cover' } : { background: avatarGradient(grp.senderName) }">
+              <span class="msg-group__avatar" :style="getAgentAvatar(grp.senderName) ? { backgroundImage: `url(${getAgentAvatar(grp.senderName)})`, backgroundSize: 'cover' } : { background: avatarGradient(grp.senderName) }" @dblclick="goVoiceMode" title="双击进入语音对话模式">
                 <img v-if="getAgentAvatar(grp.senderName)" :src="getAgentAvatar(grp.senderName)" :alt="grp.senderName" class="msg-group__avatar-img" />
                 <span v-else>{{ grp.senderName.charAt(0) }}</span>
               </span>
@@ -1191,6 +1169,21 @@ watch(() => route.path, (path, prev) => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  transition: flex 0.25s ease, width 0.25s ease, margin 0.25s ease, opacity 0.25s ease, border 0.25s ease;
+}
+
+.group-sidebar--collapsed {
+  flex: 0 0 44px;
+  width: 44px;
+  min-width: 44px;
+  border-radius: var(--radius-lg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.group-sidebar--collapsed .group-sidebar__header,
+.group-sidebar--collapsed .group-list {
+  display: none;
 }
 
 .group-sidebar__header {
@@ -1347,6 +1340,21 @@ watch(() => route.path, (path, prev) => {
 
 .group-item__action:hover {
   color: var(--error);
+}
+
+.group-item__voice-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  color: var(--accent);
+  opacity: 0;
+  transition: opacity 0.2s;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.group-item:hover .group-item__voice-hint {
+  opacity: 0.65;
 }
 
 .group-list__empty {
@@ -1518,6 +1526,25 @@ watch(() => route.path, (path, prev) => {
   gap: 8px;
   flex-shrink: 0;
   box-shadow: var(--highlight-top);
+}
+
+/* 侧栏完全折叠后的展开按钮 */
+.sidebar-expand-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color 0.15s, background 0.15s;
+  border-radius: var(--radius-lg);
+}
+.sidebar-expand-btn:hover {
+  background: var(--wx-list-hover);
+  color: var(--accent);
 }
 
 .chat-topbar__back {
@@ -1702,6 +1729,12 @@ watch(() => route.path, (path, prev) => {
   flex-shrink: 0;
   overflow: hidden;
   box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition: transform 0.2s var(--ease-out), box-shadow 0.2s var(--ease-out);
+}
+.msg-group__avatar:hover {
+  transform: scale(1.12);
+  box-shadow: 0 0 0 2px var(--accent), var(--shadow-md);
 }
 
 .msg-group:not(.msg-group--user) .msg-group__avatar {

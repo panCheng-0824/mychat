@@ -12,17 +12,6 @@ import type { SseChunk } from '../types';
 
 export interface SseHandlers {
   onAgentDone?: (payload: { agentName: string; content: string; round: number }) => void;
-  /** 浏览器播音（方案一）；deferOacInject 时由前端先注入口型再播 */
-  onSyncAudio?: (payload: {
-    agentName: string;
-    content: string;
-    audioBase64: string;
-    sampleRate: number;
-    oacInjected: boolean;
-    audioDelayMs: number;
-    deferOacInject: boolean;
-    liteavatarName: string;
-  }) => void;
 }
 
 export interface SseConnectOptions {
@@ -129,7 +118,7 @@ export function useSSE() {
         if (streamId) {
           store.setMessageId(streamId);
           lastRunId = streamId;
-        } else if (chunk.message_id && chunk.type !== 'done' && chunk.type !== 'round_end' && chunk.type !== 'sync_reply') {
+        } else if (chunk.message_id && chunk.type !== 'done' && chunk.type !== 'round_end') {
           store.setMessageId(chunk.message_id);
           lastRunId = chunk.message_id;
         }
@@ -178,54 +167,6 @@ export function useSSE() {
               content: chunk.content || '',
               round: chunk.round,
             });
-            break;
-          case 'tts_pending':
-            store.markTtsPending(chunk.agent_name);
-            break;
-          case 'sync_reply':
-            store.applySyncReply(
-              chunk.agent_name,
-              chunk.content || '',
-              chunk.round,
-              (chunk as any).agent_message_id || chunk.message_id || '',
-            );
-            {
-              // 方案一：声音始终浏览器播；OAC 只驱动口型。大 PCM 被剥离时用 content 调 /api/voice/tts
-              const oacInjected = (chunk as any).oac_injected === true;
-              const deferOacInject = (chunk as any).defer_oac_inject === true;
-              const audioBase64 = String((chunk as any).audio_base64 || '');
-              const sampleRate = Number((chunk as any).sample_rate) || 24000;
-              const rawDelay = Number((chunk as any).audio_delay_ms);
-              const audioDelayMs = Number.isFinite(rawDelay) ? Math.max(0, Math.min(2000, rawDelay)) : 0;
-              const liteavatarName = String((chunk as any).liteavatar_name || '');
-              const browserPlayback =
-                (chunk as any).browser_playback === true ||
-                (chunk as any).playback_fallback === true ||
-                deferOacInject ||
-                !oacInjected;
-              console.log('[SSE] sync_reply', {
-                agent: chunk.agent_name,
-                oacInjected,
-                deferOacInject,
-                browserPlayback,
-                audioDelayMs,
-                playbackFallback: (chunk as any).playback_fallback,
-                audioOmitted: (chunk as any).audio_omitted,
-                hasAudio: !!audioBase64,
-              });
-              if (browserPlayback && resolvedHandlers?.onSyncAudio) {
-                resolvedHandlers.onSyncAudio({
-                  agentName: chunk.agent_name,
-                  content: chunk.content || '',
-                  audioBase64,
-                  sampleRate,
-                  oacInjected,
-                  audioDelayMs,
-                  deferOacInject,
-                  liteavatarName,
-                });
-              }
-            }
             break;
           case 'done':
             {

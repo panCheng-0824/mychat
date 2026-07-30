@@ -70,7 +70,7 @@
           <button class="detail-panel__close" @click="selectedConfig = null" aria-label="关闭">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
           </button>
-          <div class="detail-panel__hero" :style="{ background: providerGradient(selectedConfig.provider) }">
+          <div class="detail-panel__hero" :class="'detail-panel__hero--' + selectedConfig.provider">
             <div class="detail-panel__icon" :class="'detail-panel__icon--' + selectedConfig.provider">
               {{ selectedConfig.provider === 'anthropic' ? 'A' : 'O' }}
             </div>
@@ -101,10 +101,66 @@
               <p class="detail-block__mono">{{ selectedConfig.apiKeyMasked }}</p>
             </div>
             <div v-if="selectedConfig.modelType === 'tts'" class="detail-block">
-              <h4>Speaker 配置</h4>
-              <p v-if="selectedConfig.ttsSpeakerOptions"><strong>选项</strong>：{{ selectedConfig.ttsSpeakerOptions }}</p>
-              <p v-else class="field-hint">未配置 Speaker 选项</p>
-              <p v-if="selectedConfig.ttsSpeaker"><strong>默认 Speaker</strong>：{{ selectedConfig.ttsSpeaker }}</p>
+              <h4>TTS 模式</h4>
+              <div class="detail-panel__chips">
+                <span class="chip" :class="selectedConfig.ttsMode === 'preset' ? 'chip--accent' : ''">
+                  {{ selectedConfig.ttsMode === 'preset' ? 'Preset（预设音色）' : 'Clone（语音克隆）' }}
+                </span>
+              </div>
+              <template v-if="selectedConfig.ttsMode === 'preset'">
+                <p v-if="selectedConfig.ttsInstruct" class="field-hint" style="margin-top:8px"><strong>风格指令：</strong>{{ selectedConfig.ttsInstruct }}</p>
+                <p v-if="selectedConfig.ttsLanguage" class="field-hint"><strong>语言：</strong>{{ selectedConfig.ttsLanguage }}</p>
+              </template>
+            </div>
+            <div v-if="selectedConfig.modelType === 'tts' && selectedConfig.ttsMode !== 'preset'" class="detail-block">
+              <h4>克隆音色</h4>
+              <p class="field-hint">上传参考音频（建议 3~10 秒）并填写逐字稿；角色绑定 Speaker 时选择音色名称。</p>
+              <div v-if="voicesLoading" class="field-hint">加载音色…</div>
+              <ul v-else-if="ttsVoices.length" class="voice-list">
+                <li v-for="v in ttsVoices" :key="v.id" class="voice-list__item">
+                  <div class="voice-list__main">
+                    <strong>{{ v.name }}</strong>
+                    <span v-if="v.name === selectedConfig.ttsSpeaker" class="chip chip--accent">默认</span>
+                    <p class="voice-list__text">{{ v.refText }}</p>
+                    <audio v-if="v.refAudioUrl" class="test-audio" controls :src="v.refAudioUrl" preload="none" />
+                  </div>
+                  <div class="voice-list__actions">
+                    <button
+                      class="btn-ghost btn-sm"
+                      :disabled="v.name === selectedConfig.ttsSpeaker || settingDefaultVoiceId === v.id"
+                      @click="setDefaultVoice(v)"
+                    >设默认</button>
+                    <button class="btn-ghost btn-ghost--danger btn-sm" @click="deleteVoice(v)">删除</button>
+                  </div>
+                </li>
+              </ul>
+              <p v-else class="field-hint">暂无克隆音色，请在下方添加。</p>
+
+              <div class="voice-form">
+                <div class="form-group">
+                  <label>音色名称 <span class="req">*</span></label>
+                  <input v-model="voiceForm.name" maxlength="64" placeholder="如：我的声音" />
+                </div>
+                <div class="form-group">
+                  <label>参考音频 <span class="req">*</span></label>
+                  <input type="file" accept="audio/*" @change="handleVoiceFileChange" />
+                  <p class="field-hint">{{ voiceForm.fileName || (voiceForm.ref_audio_url ? '已上传' : '支持 wav/mp3，≤10MB') }}</p>
+                  <audio v-if="voiceForm.ref_audio_url" class="test-audio" controls :src="voiceForm.ref_audio_url" preload="none" />
+                </div>
+                <div class="form-group">
+                  <label>参考音频文稿 <span class="req">*</span></label>
+                  <textarea v-model="voiceForm.ref_text" rows="2" placeholder="必须与参考音频内容一致" />
+                </div>
+                <button class="btn-primary btn-sm" :disabled="voiceSubmitting || voiceUploading" @click="addVoice">
+                  <span v-if="voiceSubmitting || voiceUploading" class="spinner spinner--sm" />
+                  {{ voiceUploading ? '上传中…' : voiceSubmitting ? '保存中…' : '添加音色' }}
+                </button>
+              </div>
+
+              <p v-if="selectedConfig.ttsSpeakerOptions" class="field-hint" style="margin-top:12px">
+                当前可选 Speaker：{{ selectedConfig.ttsSpeakerOptions }}
+                <template v-if="selectedConfig.ttsSpeaker"> · 默认 {{ selectedConfig.ttsSpeaker }}</template>
+              </p>
             </div>
             <div v-if="isUsabilityType(selectedConfig.modelType || 'text')" class="detail-block">
               <h4>测试模板</h4>
@@ -117,10 +173,10 @@
                 <div v-if="selectedConfig.modelType === 'tts'" class="form-group">
                   <label>测试 Speaker <span class="req">*</span></label>
                   <select v-if="savedSpeakerOptions.length" v-model="savedTestTemplate.voice">
-                    <option v-for="s in savedSpeakerOptions" :key="s" :value="s">{{ s }}</option>
+                    <option v-for="s in savedSpeakerOptions" :key="s.value" :value="s.value">{{ s.label }}</option>
                   </select>
-                  <input v-else v-model="savedTestTemplate.voice" placeholder="请先在编辑中配置 Speaker 选项" />
-                  <p v-if="!savedSpeakerOptions.length" class="field-hint">请编辑该 TTS 配置，填写 Speaker 选项（用 | 分隔）并保存。</p>
+                  <input v-else v-model="savedTestTemplate.voice" placeholder="请先添加克隆音色或填写 Speaker 选项" />
+                  <p v-if="!savedSpeakerOptions.length" class="field-hint">请在上方「克隆音色」添加音色，或编辑配置填写内置 Speaker。</p>
                 </div>
                 <div v-if="selectedConfig.modelType === 'asr'" class="form-group">
                   <label>测试音频</label>
@@ -220,15 +276,44 @@
 
           <template v-if="form.model_type === 'tts'">
             <div class="form-group">
-              <label>Speaker 选项</label>
-              <input v-model="form.tts_speaker_options" placeholder="如 serena|vivian|ryan|aiden（支持 | 或 ｜ 分隔）" />
-              <p class="field-hint">用竖线分隔多个 Speaker 名称，保存后可在下方选择默认 Speaker。</p>
+              <label>TTS 模式 <span class="req">*</span></label>
+              <select v-model="form.tts_mode">
+                <option value="clone">Clone（语音克隆，Base 模型）</option>
+                <option value="preset">Preset（预设音色，CustomVoice 模型）</option>
+              </select>
+              <p class="field-hint">Clone 需上传参考音频；Preset 使用内置 Speaker + 指令控制风格。</p>
+            </div>
+            <div class="form-group">
+              <label>内置 Speaker 选项（可选）</label>
+              <input v-model="form.tts_speaker_options" placeholder="如 甜美女声=Vivian|温柔女声=Serena|阳光男声=Ryan（支持别名=原名格式）" />
+              <p class="field-hint">支持竖线分隔；格式：「别名=原名」或直接原名。Base 克隆模型可留空，保存后在详情面板上传参考音频。</p>
             </div>
             <div v-if="formSpeakerOptions.length" class="form-group">
-              <label>默认 Speaker <span class="req">*</span></label>
+              <label>默认 Speaker</label>
               <select v-model="form.tts_speaker">
                 <option value="">请选择</option>
-                <option v-for="s in formSpeakerOptions" :key="s" :value="s">{{ s }}</option>
+                <option v-for="s in formSpeakerOptions" :key="s.value" :value="s.value">{{ s.label }}</option>
+              </select>
+            </div>
+            <div v-if="form.tts_mode === 'preset'" class="form-group">
+              <label>风格指令（可选）</label>
+              <input v-model="form.tts_instruct" :placeholder="'如「用特别愤怒的语气说」「温柔一点」'" />
+              <p class="field-hint">用自然语言描述期望的语调、情感、语速等。</p>
+            </div>
+            <div v-if="form.tts_mode === 'preset'" class="form-group">
+              <label>语言（可选）</label>
+              <select v-model="form.tts_language">
+                <option value="Auto">Auto（自动检测）</option>
+                <option value="Chinese">Chinese</option>
+                <option value="English">English</option>
+                <option value="Japanese">Japanese</option>
+                <option value="Korean">Korean</option>
+                <option value="German">German</option>
+                <option value="French">French</option>
+                <option value="Russian">Russian</option>
+                <option value="Portuguese">Portuguese</option>
+                <option value="Spanish">Spanish</option>
+                <option value="Italian">Italian</option>
               </select>
             </div>
           </template>
@@ -245,7 +330,7 @@
             <div v-if="form.model_type === 'tts'" class="form-group">
               <label>测试 Speaker <span class="req">*</span></label>
               <select v-if="formSpeakerOptions.length" v-model="formTestTemplate.voice">
-                <option v-for="s in formSpeakerOptions" :key="s" :value="s">{{ s }}</option>
+                <option v-for="s in formSpeakerOptions" :key="s.value" :value="s.value">{{ s.label }}</option>
               </select>
               <input v-else v-model="formTestTemplate.voice" placeholder="请先填写上方 Speaker 选项" />
             </div>
@@ -305,15 +390,27 @@ import axios from 'axios';
 import client from '../api/client';
 import FilterTabs from '../components/FilterTabs.vue';
 import type { FilterTab } from '../components/FilterTabs.vue';
-import type { ModelConfig, ModelTestResult, ApiResponse } from '../types';
+import type { ModelConfig, ModelTestResult, ApiResponse, TtsVoice } from '../types';
 import { toast } from '../composables/useToast';
 import { useModal } from '../composables/useModal';
 import { parseSpeakerOptions } from '../utils/speakerOptions';
+import { uploadTtsVoice } from '../api/uploadTtsVoice';
 
 const configs = ref<ModelConfig[]>([]);
 const selectedConfig = ref<ModelConfig | null>(null);
 const cardsVisible = ref(false);
 const typeTab = ref('all');
+const ttsVoices = ref<TtsVoice[]>([]);
+const voicesLoading = ref(false);
+const voiceSubmitting = ref(false);
+const voiceUploading = ref(false);
+const settingDefaultVoiceId = ref<number | null>(null);
+const voiceForm = reactive({
+  name: '',
+  ref_audio_url: '',
+  ref_text: '',
+  fileName: '',
+});
 
 const MODEL_TYPES = ['text', 'embedding', 'rerank', 'asr', 'tts'] as const;
 type UsabilityModelType = 'text' | 'asr' | 'tts';
@@ -381,6 +478,9 @@ const form = reactive({
   api_key: '',
   tts_speaker_options: '',
   tts_speaker: '',
+  tts_mode: 'clone' as string,
+  tts_instruct: '',
+  tts_language: 'Auto' as string,
 });
 
 const formSpeakerOptions = computed(() => parseSpeakerOptions(form.tts_speaker_options));
@@ -395,17 +495,18 @@ function syncFormTtsSpeaker() {
     formTestTemplate.voice = '';
     return;
   }
-  if (!options.includes(form.tts_speaker)) {
-    form.tts_speaker = options[0];
+  const values = options.map(o => o.value);
+  if (!values.includes(form.tts_speaker)) {
+    form.tts_speaker = values[0];
   }
-  if (!options.includes(formTestTemplate.voice)) {
-    formTestTemplate.voice = form.tts_speaker || options[0];
+  if (!values.includes(formTestTemplate.voice)) {
+    formTestTemplate.voice = form.tts_speaker || values[0];
   }
 }
 
 function syncSavedTestVoice() {
   const options = savedSpeakerOptions.value;
-  const defaultVoice = selectedConfig.value?.ttsSpeaker || options[0] || '';
+  const defaultVoice = selectedConfig.value?.ttsSpeaker || options[0]?.value || '';
   resetTestTemplate(savedTestTemplate, selectedConfig.value?.modelType || 'text', defaultVoice);
 }
 
@@ -439,7 +540,7 @@ function isUsabilityType(type: string): type is UsabilityModelType {
 }
 
 function defaultTestInput(type: string) {
-  if (type === 'tts') return '你好，这是一次语音合成模型可用性测试。';
+  if (type === 'tts') return '你好！这是一次针对语音合成模型的系统性可用性测试。本次测试旨在全面评估该模型在自然度、流畅度、情感表达、多音字处理、停顿节奏以及长文本连贯性等方面的综合表现。';
   if (type === 'text') return '请用一句中文回答：你现在可以正常工作吗？';
   return '';
 }
@@ -463,23 +564,148 @@ function normalizeConfig(c: Record<string, unknown>): ModelConfig {
     modelType: (c.modelType as string) || (c.model_type as string) || 'text',
     ttsSpeakerOptions: (c.ttsSpeakerOptions as string) || (c.tts_speaker_options as string) || '',
     ttsSpeaker: (c.ttsSpeaker as string) || (c.tts_speaker as string) || '',
+    ttsMode: (c.ttsMode as string) || (c.tts_mode as string) || 'clone',
+    ttsInstruct: (c.ttsInstruct as string) || (c.tts_instruct as string) || '',
+    ttsLanguage: (c.ttsLanguage as string) || (c.tts_language as string) || 'Auto',
     createdAt: (c.createdAt as string) || (c.created_at as string),
   };
 }
 
-function providerGradient(provider: string) {
-  return provider === 'anthropic'
-    ? 'linear-gradient(135deg, #d97706, #ea580c)'
-    : 'linear-gradient(135deg, #10a37f, #1a7f64)';
-}
 
-function selectConfig(c: ModelConfig) { selectedConfig.value = c; }
+
+function selectConfig(c: ModelConfig) {
+  selectedConfig.value = c;
+  if (c.modelType === 'tts') {
+    loadVoices(c.id);
+  } else {
+    ttsVoices.value = [];
+  }
+}
 
 function syncSelectedConfig() {
   if (!selectedConfig.value) return;
   const next = configs.value.find(c => c.id === selectedConfig.value!.id);
   selectedConfig.value = next ?? null;
 }
+
+function normalizeVoice(v: Record<string, unknown>): TtsVoice {
+  return {
+    id: v.id as number,
+    modelConfigId: (v.modelConfigId as number) ?? (v.model_config_id as number),
+    name: (v.name as string) || '',
+    refAudioUrl: (v.refAudioUrl as string) || (v.ref_audio_url as string) || '',
+    refText: (v.refText as string) || (v.ref_text as string) || '',
+    createdAt: (v.createdAt as string) || (v.created_at as string),
+  };
+}
+
+function resetVoiceForm() {
+  voiceForm.name = '';
+  voiceForm.ref_audio_url = '';
+  voiceForm.ref_text = '';
+  voiceForm.fileName = '';
+}
+
+async function loadVoices(modelId: number) {
+  voicesLoading.value = true;
+  try {
+    const { data } = await client.get<ApiResponse<Record<string, unknown>[]>>(`/model-configs/${modelId}/voices`);
+    ttsVoices.value = (data.data || []).map(normalizeVoice);
+  } catch (e) {
+    console.error('[ModelConfig] 加载音色失败', e);
+    ttsVoices.value = [];
+  } finally {
+    voicesLoading.value = false;
+  }
+}
+
+async function handleVoiceFileChange(event: Event) {
+  const file = (event.target as HTMLInputElement).files?.[0];
+  if (!file) return;
+  if (!file.type.startsWith('audio/')) {
+    toast.error('请选择音频文件');
+    return;
+  }
+  voiceUploading.value = true;
+  try {
+    voiceForm.ref_audio_url = await uploadTtsVoice(file);
+    voiceForm.fileName = file.name;
+    toast.success('参考音频已上传');
+  } catch (e) {
+    console.error('[ModelConfig] 上传参考音频失败', e);
+    toast.error(e instanceof Error ? e.message : '上传失败');
+  } finally {
+    voiceUploading.value = false;
+  }
+}
+
+async function addVoice() {
+  if (!selectedConfig.value) return;
+  if (!voiceForm.name.trim()) {
+    toast.error('请填写音色名称');
+    return;
+  }
+  if (!voiceForm.ref_audio_url.trim()) {
+    toast.error('请先上传参考音频');
+    return;
+  }
+  if (!voiceForm.ref_text.trim()) {
+    toast.error('请填写参考音频文稿');
+    return;
+  }
+  voiceSubmitting.value = true;
+  try {
+    await client.post(`/model-configs/${selectedConfig.value.id}/voices`, {
+      name: voiceForm.name.trim(),
+      ref_audio_url: voiceForm.ref_audio_url.trim(),
+      ref_text: voiceForm.ref_text.trim(),
+    });
+    resetVoiceForm();
+    await loadConfigs();
+    await loadVoices(selectedConfig.value.id);
+    toast.success('音色已添加');
+  } catch (e) {
+    console.error('[ModelConfig] 添加音色失败', e);
+    toast.error('添加音色失败');
+  } finally {
+    voiceSubmitting.value = false;
+  }
+}
+
+async function setDefaultVoice(v: TtsVoice) {
+  if (!selectedConfig.value) return;
+  settingDefaultVoiceId.value = v.id;
+  try {
+    await client.put(`/model-configs/${selectedConfig.value.id}/voices/${v.id}/default`);
+    await loadConfigs();
+    toast.success(`已设默认音色：${v.name}`);
+  } catch (e) {
+    console.error('[ModelConfig] 设默认音色失败', e);
+    toast.error('设默认失败');
+  } finally {
+    settingDefaultVoiceId.value = null;
+  }
+}
+
+async function deleteVoice(v: TtsVoice) {
+  if (!selectedConfig.value) return;
+  if (!window.confirm(`确定删除音色「${v.name}」？`)) return;
+  try {
+    await client.delete(`/model-configs/${selectedConfig.value.id}/voices/${v.id}`);
+    await loadConfigs();
+    await loadVoices(selectedConfig.value.id);
+    toast.success('音色已删除');
+  } catch (e) {
+    console.error('[ModelConfig] 删除音色失败', e);
+    toast.error('删除失败');
+  }
+}
+
+watch(() => selectedConfig.value?.id, (id) => {
+  if (id && selectedConfig.value?.modelType === 'tts') {
+    loadVoices(id);
+  }
+});
 
 async function loadConfigs() {
   loading.value = true;
@@ -502,7 +728,7 @@ function openCreateForm() {
   formTestResult.value = null;
   Object.assign(form, {
     name: '', provider: 'openai', model_type: 'text', model: '', base_url: '', api_key: '',
-    tts_speaker_options: '', tts_speaker: '',
+    tts_speaker_options: '', tts_speaker: '', tts_mode: 'clone', tts_instruct: '', tts_language: 'Auto',
   });
   showForm.value = true;
 }
@@ -514,7 +740,8 @@ function openEditForm(c: ModelConfig) {
   Object.assign(form, {
     name: c.name, provider: c.provider, model_type: c.modelType || 'text', model: c.model,
     base_url: c.baseUrl, api_key: '', tts_speaker_options: c.ttsSpeakerOptions || '',
-    tts_speaker: c.ttsSpeaker || '',
+    tts_speaker: c.ttsSpeaker || '', tts_mode: c.ttsMode || 'clone',
+    tts_instruct: c.ttsInstruct || '', tts_language: c.ttsLanguage || 'Auto',
   });
   syncFormTtsSpeaker();
   showForm.value = true;
@@ -635,9 +862,13 @@ async function testSaved(c: ModelConfig) {
     testResults.value = { ...testResults.value, [c.id]: { success: false, latencyMs: 0, message: `Anthropic 暂不支持 ${typeLabel(type)} 类型的可用性测试` } };
     return;
   }
-  if (type === 'tts' && !savedTestTemplate.voice.trim()) {
-    testResults.value = { ...testResults.value, [c.id]: { success: false, latencyMs: 0, message: 'TTS 测试需选择 Speaker' } };
+  if (type === 'tts' && !savedTestTemplate.voice.trim() && !ttsVoices.value.length) {
+    testResults.value = { ...testResults.value, [c.id]: { success: false, latencyMs: 0, message: 'TTS 测试需选择 Speaker，或先添加克隆音色' } };
     return;
+  }
+  // 有克隆音色但未选手动 Speaker 时，用默认/首个音色
+  if (type === 'tts' && !savedTestTemplate.voice.trim() && ttsVoices.value.length) {
+    savedTestTemplate.voice = c.ttsSpeaker || ttsVoices.value[0].name;
   }
   testingId.value = c.id;
   try {
@@ -661,13 +892,9 @@ async function handleSubmit() {
     return;
   }
   if (form.model_type === 'tts') {
-    const options = formSpeakerOptions.value;
-    if (!options.length) {
-      toast.error('TTS 模型需填写 Speaker 选项（用 | 分隔）');
-      return;
-    }
-    if (!form.tts_speaker.trim()) {
-      toast.error('TTS 模型需选择默认 Speaker');
+    const options = formSpeakerOptions.value.map(o => o.value);
+    if (options.length && !form.tts_speaker.trim()) {
+      toast.error('已填写 Speaker 选项时需选择默认 Speaker');
       return;
     }
   }
@@ -682,6 +909,9 @@ async function handleSubmit() {
   if (form.model_type === 'tts') {
     payload.tts_speaker_options = form.tts_speaker_options.trim();
     payload.tts_speaker = form.tts_speaker.trim();
+    payload.tts_mode = form.tts_mode;
+    payload.tts_instruct = form.tts_instruct.trim();
+    payload.tts_language = form.tts_language.trim() || 'Auto';
   }
   if (form.api_key.trim()) payload.api_key = form.api_key.trim();
   try {
@@ -779,8 +1009,9 @@ onMounted(() => {
   display: flex; align-items: center; justify-content: center;
   font-weight: 800; font-size: 16px; color: #fff; flex-shrink: 0;
 }
-.config-card__icon--openai { background: linear-gradient(135deg, #10a37f, #1a7f64); }
-.config-card__icon--anthropic { background: linear-gradient(135deg, #d97706, #ea580c); }
+/* 卡片图标：跟随主题色系，不做品牌色硬编码 */
+.config-card__icon--openai { background: linear-gradient(135deg, var(--pink), var(--accent)); }
+.config-card__icon--anthropic { background: linear-gradient(135deg, var(--accent), var(--accent-secondary)); }
 .config-card__body { flex: 1; min-width: 0; }
 .config-card__head { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
 .config-card__name { font-size: 15px; font-weight: 600; color: var(--text-primary); }
@@ -807,6 +1038,9 @@ onMounted(() => {
   cursor: pointer; color: #fff;
 }
 .detail-panel__hero { height: 88px; position: relative; flex-shrink: 0; }
+/* hero 跟随主题色系渐变，而非硬编码品牌色 */
+.detail-panel__hero--openai { background: linear-gradient(135deg, var(--bg-deep), rgba(var(--pink-rgb), 0.3), rgba(var(--accent-rgb), 0.15)); }
+.detail-panel__hero--anthropic { background: linear-gradient(135deg, var(--bg-deep), rgba(var(--accent-rgb), 0.3), rgba(var(--accent-hover-rgb), 0.15)); }
 .detail-panel__icon {
   position: absolute; left: 24px; bottom: -24px;
   width: 64px; height: 64px; border-radius: var(--radius-md);
@@ -814,8 +1048,8 @@ onMounted(() => {
   font-weight: 800; font-size: 24px; color: #fff;
   border: 3px solid var(--bg-surface); box-shadow: var(--shadow-md);
 }
-.detail-panel__icon--openai { background: linear-gradient(135deg, #10a37f, #1a7f64); }
-.detail-panel__icon--anthropic { background: linear-gradient(135deg, #d97706, #ea580c); }
+.detail-panel__icon--openai { background: linear-gradient(135deg, var(--pink), var(--accent)); }
+.detail-panel__icon--anthropic { background: linear-gradient(135deg, var(--accent), var(--accent-secondary)); }
 .detail-panel__body { flex: 1; min-height: 0; overflow-y: auto; padding: 36px 24px 16px; }
 .detail-panel__head {
   display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
@@ -907,6 +1141,20 @@ onMounted(() => {
   padding-right: 30px;
 }
 .field-hint { font-size: 11px; color: var(--text-muted); margin-top: 4px; line-height: 1.5; }
+.voice-list { list-style: none; padding: 0; margin: 8px 0 12px; display: flex; flex-direction: column; gap: 10px; }
+.voice-list__item {
+  display: flex; gap: 10px; justify-content: space-between; align-items: flex-start;
+  padding: 10px 12px; border: 1px solid var(--border-light); border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+}
+.voice-list__main { flex: 1; min-width: 0; }
+.voice-list__main strong { margin-right: 8px; }
+.voice-list__text { margin: 6px 0; font-size: 12px; color: var(--text-secondary); line-height: 1.4; word-break: break-word; }
+.voice-list__actions { display: flex; flex-direction: column; gap: 4px; flex-shrink: 0; }
+.voice-form {
+  margin-top: 8px; padding: 12px; border: 1px dashed var(--border);
+  border-radius: var(--radius-sm); background: var(--bg-surface);
+}
 .form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 .form-actions--split { justify-content: space-between; align-items: center; }
 .form-actions__right { display: flex; gap: 8px; }

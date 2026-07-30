@@ -33,6 +33,14 @@
           任务
           <span v-if="scrapeTasks.length" class="toolbar-badge">{{ scrapeTasks.length }}</span>
         </button>
+        <button
+          v-if="activeTab !== 'xhs'"
+          class="btn-primary btn-sm"
+          type="button"
+          @click="openTaskSaveWizard"
+        >
+          保存为任务
+        </button>
         <button class="btn-ghost btn-sm" :disabled="loadingStatus" type="button" @click="loadStatus">
           <span v-if="loadingStatus" class="spinner spinner--sm" />
           刷新
@@ -59,7 +67,25 @@
       </span>
       <span v-if="taskRequiresLogin" class="context-bar__item">
         登录：<strong>{{ loginProfileLabel(selectedLoginProfileId) }}</strong>
-        <span v-if="selectedLoginProfile && isProfileAuthStale(selectedLoginProfile)" class="context-bar__warn">建议刷新</span>
+        <span
+          v-if="selectedLoginProfile"
+          class="auth-status-pill"
+          :class="{
+            'auth-status-pill--valid': selectedLoginProfile.auth_status === 'valid',
+            'auth-status-pill--expired': selectedLoginProfile.auth_status === 'expired',
+            'auth-status-pill--stale': isProfileAuthStale(selectedLoginProfile) && selectedLoginProfile.auth_status !== 'valid' && selectedLoginProfile.auth_status !== 'expired',
+          }"
+        >
+          <span
+            class="auth-status-dot"
+            :class="{
+              'auth-status-dot--valid': selectedLoginProfile.auth_status === 'valid',
+              'auth-status-dot--expired': selectedLoginProfile.auth_status === 'expired',
+              'auth-status-dot--stale': isProfileAuthStale(selectedLoginProfile) && selectedLoginProfile.auth_status !== 'valid' && selectedLoginProfile.auth_status !== 'expired',
+            }"
+          />
+          {{ profileProbeStatusLabel(selectedLoginProfile) }}
+        </span>
       </span>
       <div class="context-bar__actions">
         <button class="btn-ghost btn-sm" type="button" @click="openDrawer('task')">管理任务</button>
@@ -67,9 +93,9 @@
       </div>
     </div>
 
-    <section class="workspace">
+    <section class="workspace surface-panel">
       <div class="workspace__head">
-        <div class="tab-bar">
+        <div class="tab-bar" role="tablist">
           <button class="tab-btn" :class="{ 'tab-btn--active': activeTab === 'fetch' }" type="button" @click="switchTab('fetch')">
             页面抓取
           </button>
@@ -124,20 +150,59 @@
               <input v-model="taskRequiresLogin" type="checkbox" />
               需要登录
             </label>
-            <select
-              v-model="selectedLoginProfileId"
-              class="auth-bind-row__select"
-              :disabled="!taskRequiresLogin"
-            >
-              <option value="">— 选择登录配置 —</option>
-              <option v-for="p in loginProfiles" :key="p.id" :value="p.id">
-                {{ p.site_name }}{{ profileHasAuth(p) ? '' : '（无登录态）' }}
-              </option>
-            </select>
+          </div>
+          <div v-if="taskRequiresLogin" class="auth-profile-panel">
+            <div v-if="selectedLoginProfile" class="auth-profile-card">
+              <div class="auth-profile-card__head">
+                <div>
+                  <p class="auth-profile-card__label">已选登录配置</p>
+                  <h4 class="auth-profile-card__title">{{ selectedLoginProfile.site_name }}</h4>
+                </div>
+                <span
+                  class="auth-status-pill"
+                  :class="{
+                    'auth-status-pill--valid': selectedLoginProfile.auth_status === 'valid',
+                    'auth-status-pill--expired': selectedLoginProfile.auth_status === 'expired',
+                    'auth-status-pill--stale': isProfileAuthStale(selectedLoginProfile) && selectedLoginProfile.auth_status !== 'valid' && selectedLoginProfile.auth_status !== 'expired',
+                  }"
+                >
+                  <span
+                    class="auth-status-dot"
+                    :class="{
+                      'auth-status-dot--valid': selectedLoginProfile.auth_status === 'valid',
+                      'auth-status-dot--expired': selectedLoginProfile.auth_status === 'expired',
+                      'auth-status-dot--stale': isProfileAuthStale(selectedLoginProfile) && selectedLoginProfile.auth_status !== 'valid' && selectedLoginProfile.auth_status !== 'expired',
+                    }"
+                  />
+                  {{ profileProbeStatusLabel(selectedLoginProfile) }}
+                </span>
+              </div>
+              <div class="auth-profile-card__meta">
+                <span>验证时间：{{ selectedLoginProfile.last_probe_at ? formatAuthUpdatedTime(selectedLoginProfile.last_probe_at) : '暂无' }}</span>
+                <span v-if="!profileHasAuth(selectedLoginProfile)">未保存登录态</span>
+              </div>
+            </div>
+            <div v-else class="auth-profile-card auth-profile-card--empty">
+              <p class="auth-profile-card__title">尚未选择登录配置</p>
+              <p class="auth-profile-card__meta">请选择一个已保存的站点登录配置后再执行请求。</p>
+            </div>
+            <div class="auth-profile-panel__actions">
+              <details class="auth-bind-picker">
+                <summary class="btn-ghost btn-sm">切换</summary>
+                <div class="auth-bind-picker__body">
+                  <select v-model="selectedLoginProfileId" class="auth-bind-row__select">
+                    <option value="">— 选择登录配置 —</option>
+                    <option v-for="p in loginProfiles" :key="p.id" :value="p.id">
+                      {{ p.site_name }}{{ profileHasAuth(p) ? '' : '（无登录态）' }}
+                    </option>
+                  </select>
+                </div>
+              </details>
+              <button class="btn-link" type="button" @click="openDrawer('profile')">管理登录配置</button>
+            </div>
           </div>
           <p class="field-hint">
             勾选后请求会附带所选登录配置的 cookies / storage_state。
-            <button class="btn-link" type="button" @click="openDrawer('profile')">管理登录配置</button>
           </p>
           <p
             v-if="taskRequiresLogin && selectedLoginProfile && isProfileAuthStale(selectedLoginProfile)"
@@ -147,8 +212,8 @@
           </p>
         </div>
         <div class="form-actions-bar">
-          <button class="btn-ghost btn-sm" type="button" @click="saveCurrentAsTask('save')">
-            {{ activeTaskId ? '保存' : '保存任务' }}
+          <button class="btn-ghost btn-sm" type="button" @click="openTaskSaveWizard">
+            {{ activeTaskId ? '保存任务' : '保存为任务' }}
           </button>
           <button class="btn-primary" :disabled="fetching" type="button" @click="handleFetch">
             <span v-if="fetching" class="spinner spinner--sm" />
@@ -272,20 +337,59 @@
               <input v-model="taskRequiresLogin" type="checkbox" />
               需要登录
             </label>
-            <select
-              v-model="selectedLoginProfileId"
-              class="auth-bind-row__select"
-              :disabled="!taskRequiresLogin"
-            >
-              <option value="">— 选择登录配置 —</option>
-              <option v-for="p in loginProfiles" :key="p.id" :value="p.id">
-                {{ p.site_name }}{{ profileHasAuth(p) ? '' : '（无登录态）' }}
-              </option>
-            </select>
+          </div>
+          <div v-if="taskRequiresLogin" class="auth-profile-panel">
+            <div v-if="selectedLoginProfile" class="auth-profile-card">
+              <div class="auth-profile-card__head">
+                <div>
+                  <p class="auth-profile-card__label">已选登录配置</p>
+                  <h4 class="auth-profile-card__title">{{ selectedLoginProfile.site_name }}</h4>
+                </div>
+                <span
+                  class="auth-status-pill"
+                  :class="{
+                    'auth-status-pill--valid': selectedLoginProfile.auth_status === 'valid',
+                    'auth-status-pill--expired': selectedLoginProfile.auth_status === 'expired',
+                    'auth-status-pill--stale': isProfileAuthStale(selectedLoginProfile) && selectedLoginProfile.auth_status !== 'valid' && selectedLoginProfile.auth_status !== 'expired',
+                  }"
+                >
+                  <span
+                    class="auth-status-dot"
+                    :class="{
+                      'auth-status-dot--valid': selectedLoginProfile.auth_status === 'valid',
+                      'auth-status-dot--expired': selectedLoginProfile.auth_status === 'expired',
+                      'auth-status-dot--stale': isProfileAuthStale(selectedLoginProfile) && selectedLoginProfile.auth_status !== 'valid' && selectedLoginProfile.auth_status !== 'expired',
+                    }"
+                  />
+                  {{ profileProbeStatusLabel(selectedLoginProfile) }}
+                </span>
+              </div>
+              <div class="auth-profile-card__meta">
+                <span>验证时间：{{ selectedLoginProfile.last_probe_at ? formatAuthUpdatedTime(selectedLoginProfile.last_probe_at) : '暂无' }}</span>
+                <span v-if="!profileHasAuth(selectedLoginProfile)">未保存登录态</span>
+              </div>
+            </div>
+            <div v-else class="auth-profile-card auth-profile-card--empty">
+              <p class="auth-profile-card__title">尚未选择登录配置</p>
+              <p class="auth-profile-card__meta">请选择一个已保存的站点登录配置后再执行提取。</p>
+            </div>
+            <div class="auth-profile-panel__actions">
+              <details class="auth-bind-picker">
+                <summary class="btn-ghost btn-sm">切换</summary>
+                <div class="auth-bind-picker__body">
+                  <select v-model="selectedLoginProfileId" class="auth-bind-row__select">
+                    <option value="">— 选择登录配置 —</option>
+                    <option v-for="p in loginProfiles" :key="p.id" :value="p.id">
+                      {{ p.site_name }}{{ profileHasAuth(p) ? '' : '（无登录态）' }}
+                    </option>
+                  </select>
+                </div>
+              </details>
+              <button class="btn-link" type="button" @click="openDrawer('profile')">管理登录配置</button>
+            </div>
           </div>
           <p class="field-hint">
             勾选后提取请求会附带所选登录配置的 cookies / storage_state。
-            <button class="btn-link" type="button" @click="openDrawer('profile')">管理登录配置</button>
           </p>
           <p
             v-if="taskRequiresLogin && selectedLoginProfile && isProfileAuthStale(selectedLoginProfile)"
@@ -295,8 +399,8 @@
           </p>
         </div>
         <div class="form-actions-bar">
-          <button class="btn-ghost btn-sm" type="button" @click="saveCurrentAsTask('save')">
-            {{ activeTaskId ? '保存' : '保存任务' }}
+          <button class="btn-ghost btn-sm" type="button" @click="openTaskSaveWizard">
+            {{ activeTaskId ? '保存任务' : '保存为任务' }}
           </button>
           <button class="btn-primary" :disabled="selecting" type="button" @click="handleSelect">
             <span v-if="selecting" class="spinner spinner--sm" />
@@ -354,97 +458,176 @@
       </div>
 
       <!-- 接口请求 GET/POST -->
-      <div v-show="activeTab === 'api'" class="form-panel">
-        <div class="form-row">
-          <div class="form-group" style="flex: 0 0 140px; min-width: 120px">
-            <label>方法 <span class="req">*</span></label>
-            <select v-model="apiForm.method">
-              <option value="GET">GET</option>
-              <option value="POST">POST</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label>接口 URL <span class="req">*</span></label>
-            <input v-model="apiForm.url" placeholder="https://api.example.com/v1/resource" />
-          </div>
-        </div>
-        <div class="form-group">
-          <label>Query 参数（JSON 对象，可选）</label>
-          <textarea v-model="apiForm.params_json" rows="3" placeholder='{"page":1,"size":20}' />
-        </div>
-        <div class="form-group">
-          <label>请求头（JSON 对象，可选）</label>
-          <textarea
-            v-model="apiForm.headers_json"
-            rows="3"
-            placeholder='{"Accept":"application/json","X-Custom":"..."}'
-          />
-        </div>
-        <div class="form-row">
-          <div class="form-group" style="flex: 0 0 180px; min-width: 140px">
-            <label>Body 类型</label>
-            <select v-model="apiForm.body_type" :disabled="apiForm.method === 'GET'">
-              <option value="none">none</option>
-              <option value="json">json</option>
-              <option value="form">form</option>
-              <option value="raw">raw</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label>请求体</label>
-            <textarea
-              v-model="apiForm.body"
-              rows="5"
-              :disabled="apiForm.method === 'GET' || apiForm.body_type === 'none'"
-              :placeholder="apiBodyPlaceholder"
-            />
-          </div>
-        </div>
-        <div class="form-group">
-          <label>登录配置</label>
-          <div class="auth-bind-row">
-            <label class="checkbox-label auth-bind-row__check">
-              <input v-model="taskRequiresLogin" type="checkbox" />
-              需要登录
-            </label>
-            <select
-              v-model="selectedLoginProfileId"
-              class="auth-bind-row__select"
-              :disabled="!taskRequiresLogin"
-            >
-              <option value="">— 选择登录配置 —</option>
-              <option v-for="p in loginProfiles" :key="p.id" :value="p.id">
-                {{ p.site_name }}{{ profileHasAuth(p) ? '' : '（无登录态）' }}
-              </option>
-            </select>
-          </div>
-          <p class="field-hint">
-            勾选后会把登录配置中的 cookies 附带到接口请求（不走浏览器）。
-            <button class="btn-link" type="button" @click="openDrawer('profile')">管理登录配置</button>
-          </p>
-        </div>
-        <div class="form-actions-bar">
-          <button class="btn-ghost btn-sm" type="button" @click="saveCurrentAsTask('save')">
-            {{ activeTaskId ? '保存' : '保存任务' }}
-          </button>
-          <button class="btn-primary" :disabled="requestingApi" type="button" @click="handleApiRequest">
-            <span v-if="requestingApi" class="spinner spinner--sm" />
-            {{ requestingApi ? '请求中…' : '发送请求' }}
-          </button>
-        </div>
-      </div>
+      <div v-show="activeTab === 'api'" class="workspace__pane workspace__pane--api">
+        <div class="workspace__form">
+          <div class="form-panel api-panel">
+            <div class="api-request-bar">
+              <select
+                v-model="apiForm.method"
+                class="api-request-bar__method"
+                :class="apiForm.method === 'GET' ? 'api-request-bar__method--get' : 'api-request-bar__method--post'"
+                aria-label="HTTP 方法"
+              >
+                <option value="GET">GET</option>
+                <option value="POST">POST</option>
+              </select>
+              <input
+                v-model="apiForm.url"
+                class="api-request-bar__url"
+                placeholder="https://api.example.com/v1/resource"
+                @keyup.enter="handleApiRequest"
+              />
+              <button class="btn-primary api-request-bar__send" :disabled="requestingApi" type="button" @click="handleApiRequest">
+                <span v-if="requestingApi" class="spinner spinner--sm" />
+                {{ requestingApi ? '请求中…' : '发送' }}
+              </button>
+            </div>
 
-      <div v-if="activeTab === 'api' && apiError" class="result-box result-error">{{ apiError }}</div>
-      <div v-else-if="activeTab === 'api' && apiResult" class="fetch-result">
-        <div class="fetch-result__meta">
-          <span class="meta-tag">{{ apiResult.method }}</span>
-          <span class="meta-tag" :class="apiResult.ok ? '' : 'meta-tag--warn'">{{ apiResult.status_code }}</span>
-          <span class="meta-tag">{{ apiResult.elapsed_ms }}ms</span>
-          <span v-if="apiResult.content_type" class="meta-tag">{{ apiResult.content_type }}</span>
-          <span v-if="apiResult.truncated" class="meta-tag meta-tag--warn">已截断</span>
-          <span v-if="apiResult.cookie_count" class="meta-tag">cookies {{ apiResult.cookie_count }}</span>
+            <div class="api-sections">
+              <section class="api-section">
+                <h4 class="api-section__title">Query 参数</h4>
+                <KvEditor
+                  v-model="apiForm.params_json"
+                  key-placeholder="page"
+                  value-placeholder="1"
+                  raw-placeholder='{"page":1,"size":20}'
+                />
+              </section>
+              <section class="api-section">
+                <h4 class="api-section__title">请求头</h4>
+                <KvEditor
+                  v-model="apiForm.headers_json"
+                  key-placeholder="Accept"
+                  value-placeholder="application/json"
+                  raw-placeholder='{"Accept":"application/json","X-Custom":"..."}'
+                />
+              </section>
+            </div>
+
+            <section class="api-section api-section--body">
+              <div class="api-section__head">
+                <h4 class="api-section__title">请求体</h4>
+                <select
+                  v-model="apiForm.body_type"
+                  class="api-section__body-type"
+                  :disabled="apiForm.method === 'GET'"
+                >
+                  <option value="none">none</option>
+                  <option value="json">json</option>
+                  <option value="form">form</option>
+                  <option value="raw">raw</option>
+                </select>
+              </div>
+              <textarea
+                v-model="apiForm.body"
+                class="api-body-input"
+                rows="6"
+                :disabled="apiForm.method === 'GET' || apiForm.body_type === 'none'"
+                :placeholder="apiBodyPlaceholder"
+              />
+            </section>
+
+            <section class="api-auth-section">
+              <label class="checkbox-label auth-bind-row__check">
+                <input v-model="taskRequiresLogin" type="checkbox" />
+                附带 cookies（不走浏览器）
+              </label>
+              <div class="form-group">
+                <label>选择登录配置</label>
+                <select
+                  v-model="selectedLoginProfileId"
+                  class="auth-bind-row__select auth-bind-row__select--full"
+                  :disabled="!taskRequiresLogin"
+                  @change="onApiLoginProfilePick"
+                >
+                  <option value="">— 选择登录配置 —</option>
+                  <option v-for="p in loginProfiles" :key="p.id" :value="p.id">
+                    {{ p.site_name }}{{ profileHasAuth(p) ? '' : '（无登录态）' }}
+                  </option>
+                </select>
+                <p v-if="!loginProfiles.length" class="field-hint field-hint--warn">
+                  暂无登录配置，
+                  <button class="btn-link" type="button" @click="openDrawer('profile')">去创建</button>
+                </p>
+                <p v-else-if="taskRequiresLogin && !selectedLoginProfileId" class="field-hint field-hint--warn">
+                  请选择一个登录配置
+                </p>
+              </div>
+              <div v-if="taskRequiresLogin && selectedLoginProfile" class="auth-profile-card">
+                <div class="auth-profile-card__head">
+                  <div>
+                    <p class="auth-profile-card__label">已选登录配置</p>
+                    <h4 class="auth-profile-card__title">{{ selectedLoginProfile.site_name }}</h4>
+                  </div>
+                  <span
+                    class="auth-status-pill"
+                    :class="{
+                      'auth-status-pill--valid': selectedLoginProfile.auth_status === 'valid',
+                      'auth-status-pill--expired': selectedLoginProfile.auth_status === 'expired',
+                      'auth-status-pill--stale': isProfileAuthStale(selectedLoginProfile) && selectedLoginProfile.auth_status !== 'valid' && selectedLoginProfile.auth_status !== 'expired',
+                    }"
+                  >
+                    <span
+                      class="auth-status-dot"
+                      :class="{
+                        'auth-status-dot--valid': selectedLoginProfile.auth_status === 'valid',
+                        'auth-status-dot--expired': selectedLoginProfile.auth_status === 'expired',
+                        'auth-status-dot--stale': isProfileAuthStale(selectedLoginProfile) && selectedLoginProfile.auth_status !== 'valid' && selectedLoginProfile.auth_status !== 'expired',
+                      }"
+                    />
+                    {{ profileProbeStatusLabel(selectedLoginProfile) }}
+                  </span>
+                </div>
+                <div class="auth-profile-card__meta">
+                  <span>验证时间：{{ selectedLoginProfile.last_probe_at ? formatAuthUpdatedTime(selectedLoginProfile.last_probe_at) : '暂无' }}</span>
+                  <span v-if="!profileHasAuth(selectedLoginProfile)">未保存登录态</span>
+                </div>
+              </div>
+              <div class="auth-profile-panel__actions">
+                <button class="btn-link" type="button" @click="openDrawer('profile')">管理登录配置</button>
+              </div>
+            </section>
+
+            <div class="form-actions-bar api-panel__footer">
+              <button class="btn-ghost btn-sm" type="button" @click="openTaskSaveWizard">
+                {{ activeTaskId ? '保存任务' : '保存为任务' }}
+              </button>
+            </div>
+          </div>
         </div>
-        <pre class="fetch-result__content">{{ apiResult.content }}</pre>
+
+        <aside class="workspace__result">
+          <div class="result-panel">
+            <header class="result-panel__head">
+              <h3 class="result-panel__title">响应</h3>
+              <span v-if="requestingApi" class="result-panel__status">
+                <span class="spinner spinner--sm" /> 请求中…
+              </span>
+              <div v-else-if="apiResult" class="result-panel__meta">
+                <span class="meta-tag" :class="apiResult.ok ? 'meta-tag--ok' : 'meta-tag--warn'">
+                  {{ apiResult.status_code }}
+                </span>
+                <span class="meta-tag">{{ apiResult.elapsed_ms }}ms</span>
+              </div>
+            </header>
+            <div class="result-panel__body">
+              <div v-if="apiError" class="result-box result-error">{{ apiError }}</div>
+              <div v-else-if="apiResult" class="fetch-result fetch-result--panel">
+                <div class="fetch-result__meta">
+                  <span class="meta-tag">{{ apiResult.method }}</span>
+                  <span v-if="apiResult.content_type" class="meta-tag">{{ apiResult.content_type }}</span>
+                  <span v-if="apiResult.truncated" class="meta-tag meta-tag--warn">已截断</span>
+                  <span v-if="apiResult.cookie_count" class="meta-tag">cookies {{ apiResult.cookie_count }}</span>
+                </div>
+                <pre class="fetch-result__content fetch-result__content--fill">{{ apiResult.content }}</pre>
+              </div>
+              <div v-else class="result-empty">
+                <p class="result-empty__title">暂无响应</p>
+                <p class="result-empty__desc">配置请求后点击「发送」，响应体将显示在此处</p>
+              </div>
+            </div>
+          </div>
+        </aside>
       </div>
 
       <!-- 小红书 API 示例 -->
@@ -635,6 +818,11 @@
                   placeholder="刷新间隔(小时)"
                   title="超过此间隔仅提示，不阻止运行"
                 />
+                <input
+                  v-model="profileForm.probe_url"
+                  class="task-save-bar__input"
+                  placeholder="探活 URL（留空则默认登录页）"
+                />
                 <div class="task-save-bar__actions">
                   <button class="btn-primary btn-sm" type="button" @click="saveLoginProfile(false)">保存</button>
                   <button v-if="activeProfileId" class="btn-ghost btn-sm" type="button" @click="saveLoginProfile(true)">更新选中</button>
@@ -646,12 +834,21 @@
                   <span class="task-auth-panel__title">获取登录态</span>
                   <span v-if="profileHasAuth(profileFormAsProfile)" class="demo-card__auth-badge">已保存登录态</span>
                   <span v-else-if="authLoginSessionId" class="demo-card__auth-badge demo-card__auth-badge--active">登录中…</span>
-                  <span v-else-if="profileFormAsProfile.auth_stale" class="demo-card__auth-badge demo-card__auth-badge--warn">建议刷新</span>
+                  <span
+                    v-else-if="profileProbeStatusLabel(profileFormAsProfile)"
+                    class="demo-card__auth-badge"
+                    :class="{ 'demo-card__auth-badge--warn': isProfileAuthStale(profileFormAsProfile) || profileFormAsProfile.auth_status === 'expired' }"
+                  >
+                    {{ profileProbeStatusLabel(profileFormAsProfile) }}
+                  </span>
                 </div>
                 <div class="task-auth-panel__actions">
                   <button class="btn-ghost btn-sm" type="button" :disabled="authLoginBusy || !!authLoginSessionId" @click="startSiteLogin">登录</button>
                   <button class="btn-primary btn-sm" type="button" :disabled="authLoginBusy || !authLoginSessionId" @click="finishSiteLogin">登录结束</button>
                   <button v-if="authLoginSessionId" class="btn-ghost btn-sm" type="button" :disabled="authLoginBusy" @click="cancelSiteLogin">取消</button>
+                  <button class="btn-ghost btn-sm" type="button" :disabled="profileProbeBusy || !activeProfileId" @click="triggerProfileProbe()">
+                    {{ profileProbeBusy ? '验证中…' : '立即验证' }}
+                  </button>
                   <button class="btn-ghost btn-sm" type="button" :disabled="!activeProfileId" @click="exportActiveProfile">导出</button>
                   <label class="btn-ghost btn-sm import-label">
                     导入
@@ -661,6 +858,11 @@
                 <p v-if="profileForm.auth_updated_at" class="field-hint field-hint--auth">
                   登录态更新于 {{ formatAuthUpdatedTime(profileForm.auth_updated_at) }}
                   · 建议 {{ profileForm.refresh_interval_hours }} 小时内刷新
+                </p>
+                <p v-if="profileForm.last_probe_at" class="field-hint field-hint--auth">
+                  最近验证：{{ formatAuthUpdatedTime(profileForm.last_probe_at) }}
+                  · {{ profileProbeStatusLabel(profileFormAsProfile) }}
+                  <template v-if="profileForm.last_probe_message"> · {{ profileForm.last_probe_message }}</template>
                 </p>
                 <details class="advanced-panel" :open="profileAdvancedOpen">
                   <summary>手动维护 storage_state / cookies</summary>
@@ -678,7 +880,17 @@
               </div>
             </div>
             <div class="drawer-section">
-              <h3 class="drawer-section__title">已保存的配置</h3>
+              <div class="drawer-section__head">
+                <h3 class="drawer-section__title">已保存的配置</h3>
+                <button
+                  class="btn-ghost btn-sm"
+                  type="button"
+                  :disabled="profileProbeBusy || !loginProfiles.some((profile) => isProfileAuthStale(profile))"
+                  @click="bulkProbeStaleProfiles"
+                >
+                  一键验证全部 stale
+                </button>
+              </div>
               <div v-if="profilesLoading" class="state-box task-empty">正在加载…</div>
               <div v-else-if="profilesError" class="state-box state-box--error">{{ profilesError }}</div>
               <div v-else-if="!loginProfiles.length" class="state-box task-empty">暂无登录配置</div>
@@ -687,20 +899,36 @@
                   v-for="profile in loginProfiles"
                   :key="profile.id"
                   class="task-card"
-                  :class="{ 'task-card--active': activeProfileId === profile.id }"
+                  :class="{
+                    'task-card--active': activeProfileId === profile.id,
+                    'task-card--auth-valid': profile.auth_status === 'valid',
+                    'task-card--auth-expired': profile.auth_status === 'expired',
+                  }"
                 >
                   <div class="task-card__head">
                     <span class="demo-card__tag">登录配置</span>
                     <span v-if="profileHasAuth(profile)" class="demo-card__auth-badge">含登录态</span>
-                    <span v-if="isProfileAuthStale(profile)" class="demo-card__auth-badge demo-card__auth-badge--warn">建议刷新</span>
+                    <span
+                      v-if="profileProbeStatusLabel(profile)"
+                      class="demo-card__auth-badge"
+                      :class="{ 'demo-card__auth-badge--warn': isProfileAuthStale(profile) || profile.auth_status === 'expired' }"
+                    >
+                      {{ profileProbeStatusLabel(profile) }}
+                    </span>
                   </div>
                   <h3 class="task-card__title">{{ profile.site_name }}</h3>
-                  <code class="demo-card__url">{{ profile.login_url }}</code>
+                  <code class="demo-card__url">{{ profile.probe_url || profile.login_url }}</code>
                   <p v-if="profile.auth_updated_at" class="task-card__meta task-card__meta--auth">
                     更新于 {{ formatAuthUpdatedTime(profile.auth_updated_at) }}
                   </p>
+                  <p v-if="profile.last_probe_at" class="task-card__meta task-card__meta--auth">
+                    验证于 {{ formatAuthUpdatedTime(profile.last_probe_at) }}
+                  </p>
                   <div class="demo-card__actions">
                     <button class="btn-ghost btn-sm" type="button" @click="loadLoginProfile(profile)">编辑</button>
+                    <button class="btn-ghost btn-sm" type="button" :disabled="profileProbeBusy" @click="triggerProfileProbe(profile.id)">
+                      {{ profileProbeBusy && activeProfileId === profile.id ? '验证中…' : '验证' }}
+                    </button>
                     <button class="btn-ghost btn-sm" type="button" @click="exportLoginProfileFile(profile.id)">导出</button>
                     <button class="btn-ghost btn-sm" type="button" @click="deleteLoginProfile(profile.id)">删除</button>
                   </div>
@@ -723,38 +951,25 @@
           </header>
           <div class="drawer__body">
             <div class="drawer-section">
-              <h3 class="drawer-section__title">保存当前表单</h3>
-              <div class="task-save-bar task-save-bar--stack">
-                <input v-model="taskNameInput" class="task-save-bar__input" placeholder="任务名称" />
-                <div class="task-save-bar__row">
-                  <label class="checkbox-label task-save-bar__check">
-                    <input v-model="taskRequiresLogin" type="checkbox" />
-                    需要登录
-                  </label>
-                  <select v-model="selectedLoginProfileId" class="task-save-bar__select" :disabled="!taskRequiresLogin">
-                    <option value="">— 选择登录配置 —</option>
-                    <option v-for="p in loginProfiles" :key="p.id" :value="p.id">
-                      {{ p.site_name }}{{ profileHasAuth(p) ? '' : '（无登录态）' }}
-                    </option>
-                  </select>
-                </div>
+              <div class="drawer-section__head">
+                <h3 class="drawer-section__title">已保存的任务</h3>
+                <button class="btn-primary btn-sm" type="button" @click="openTaskSaveWizardFromDrawer">
+                  保存当前为任务
+                </button>
+              </div>
+              <div class="task-save-bar task-save-bar--stack" style="margin-bottom: 12px">
                 <div class="task-save-bar__actions">
-                  <button class="btn-ghost btn-sm" type="button" @click="startNewTask">新增</button>
-                  <button class="btn-primary btn-sm" type="button" @click="saveCurrentAsTask('save')">保存</button>
-                  <button class="btn-ghost btn-sm" type="button" @click="saveCurrentAsTask('save_and_new')">保存并新增</button>
-                  <button class="btn-ghost btn-sm" type="button" :disabled="!activeTaskId" @click="exportActiveTask">导出</button>
+                  <button class="btn-ghost btn-sm" type="button" @click="startNewTask">清空表单</button>
+                  <button class="btn-ghost btn-sm" type="button" :disabled="!activeTaskId" @click="exportActiveTask">导出选中</button>
                   <label class="btn-ghost btn-sm import-label">
                     导入
                     <input type="file" accept="application/json,.json" class="import-input" @change="onImportTaskFile" />
                   </label>
                 </div>
               </div>
-            </div>
-            <div class="drawer-section">
-              <h3 class="drawer-section__title">已保存的任务</h3>
               <div v-if="tasksLoading" class="state-box task-empty">正在加载…</div>
               <div v-else-if="tasksError" class="state-box state-box--error">{{ tasksError }}</div>
-              <div v-else-if="!scrapeTasks.length" class="state-box task-empty">暂无任务，配置主表单后保存</div>
+              <div v-else-if="!scrapeTasks.length" class="state-box task-empty">暂无任务，配置主表单后点「保存为任务」</div>
               <div v-else class="task-grid task-grid--drawer">
                 <div
                   v-for="task in scrapeTasks"
@@ -898,6 +1113,96 @@
         </aside>
       </div>
     </Teleport>
+
+    <!-- 任务保存向导 -->
+    <div
+      v-if="showTaskSaveWizard"
+      class="drawer-overlay"
+      data-lenis-prevent
+      @click.self="closeTaskSaveWizard"
+    >
+      <aside class="drawer drawer--wizard">
+        <header class="drawer__head">
+          <div>
+            <h2 class="drawer__title">{{ activeTaskId ? '更新任务' : '保存为任务' }}</h2>
+            <p class="drawer__desc">分步确认名称、登录绑定后保存</p>
+          </div>
+          <button class="drawer__close" type="button" aria-label="关闭" @click="closeTaskSaveWizard">×</button>
+        </header>
+        <div class="drawer__body">
+          <ol class="wizard-steps">
+            <li :class="{ 'wizard-steps__item--active': taskWizardStep === 1, 'wizard-steps__item--done': taskWizardStep > 1 }">1. 名称</li>
+            <li :class="{ 'wizard-steps__item--active': taskWizardStep === 2, 'wizard-steps__item--done': taskWizardStep > 2 }">2. 登录</li>
+            <li :class="{ 'wizard-steps__item--active': taskWizardStep === 3 }">3. 确认</li>
+          </ol>
+
+          <div v-if="taskWizardStep === 1" class="wizard-panel">
+            <div class="form-group">
+              <label>任务名称 <span class="req">*</span></label>
+              <input v-model="taskNameInput" class="task-save-bar__input" placeholder="例如：企查查企业详情" />
+            </div>
+            <div class="wizard-summary">
+              <p><strong>类型：</strong>{{ taskTabLabel(activeTab) }}</p>
+              <p><strong>URL：</strong>{{ wizardTargetUrl || '（未填写）' }}</p>
+              <p v-if="activeTab !== 'api'"><strong>模式：</strong>{{ activeTab === 'fetch' ? fetchForm.mode : selectForm.mode }}</p>
+              <p v-else><strong>方法：</strong>{{ apiForm.method }}</p>
+            </div>
+            <div class="wizard-actions">
+              <button class="btn-ghost btn-sm" type="button" @click="closeTaskSaveWizard">取消</button>
+              <button class="btn-primary btn-sm" type="button" @click="nextTaskWizardStep">下一步</button>
+            </div>
+          </div>
+
+          <div v-else-if="taskWizardStep === 2" class="wizard-panel">
+            <label class="checkbox-label" style="margin-bottom: 10px">
+              <input v-model="taskRequiresLogin" type="checkbox" />
+              需要登录
+            </label>
+            <div v-if="taskRequiresLogin" class="auth-profile-panel">
+              <select v-model="selectedLoginProfileId" class="auth-bind-row__select auth-bind-row__select--full">
+                <option value="">— 选择登录配置 —</option>
+                <option v-for="p in loginProfiles" :key="p.id" :value="p.id">
+                  {{ p.site_name }}{{ profileHasAuth(p) ? '' : '（无登录态）' }}
+                </option>
+              </select>
+              <div v-if="selectedLoginProfile" class="auth-profile-card">
+                <div class="auth-profile-card__head">
+                  <h4 class="auth-profile-card__title">{{ selectedLoginProfile.site_name }}</h4>
+                  <span class="auth-status-pill">{{ profileProbeStatusLabel(selectedLoginProfile) }}</span>
+                </div>
+              </div>
+              <button class="btn-link" type="button" @click="openDrawer('profile'); closeTaskSaveWizard()">管理登录配置</button>
+            </div>
+            <p v-else class="field-hint">公开页面可不绑定登录配置。</p>
+            <div class="wizard-actions">
+              <button class="btn-ghost btn-sm" type="button" @click="taskWizardStep = 1">上一步</button>
+              <button class="btn-primary btn-sm" type="button" @click="nextTaskWizardStep">下一步</button>
+            </div>
+          </div>
+
+          <div v-else class="wizard-panel">
+            <div class="wizard-summary">
+              <p><strong>名称：</strong>{{ taskNameInput.trim() || '（将使用默认名称）' }}</p>
+              <p><strong>类型：</strong>{{ taskTabLabel(activeTab) }}</p>
+              <p><strong>URL：</strong>{{ wizardTargetUrl }}</p>
+              <p><strong>登录：</strong>{{ taskRequiresLogin ? loginProfileLabel(selectedLoginProfileId) : '不需要' }}</p>
+            </div>
+            <div class="wizard-actions wizard-actions--stack">
+              <button class="btn-primary" type="button" :disabled="taskWizardSaving" @click="confirmTaskWizard('save')">
+                {{ taskWizardSaving ? '保存中…' : (activeTaskId ? '保存更新' : '保存任务') }}
+              </button>
+              <button class="btn-ghost" type="button" :disabled="taskWizardSaving" @click="confirmTaskWizard('save_and_run')">
+                保存并立即运行
+              </button>
+              <button class="btn-ghost" type="button" :disabled="taskWizardSaving" @click="confirmTaskWizard('save_and_new')">
+                保存并新建
+              </button>
+              <button class="btn-ghost btn-sm" type="button" :disabled="taskWizardSaving" @click="taskWizardStep = 2">上一步</button>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
   </div>
 </template>
 
@@ -907,6 +1212,7 @@ import client from '../api/client';
 import type { ApiResponse, ModelConfig } from '../types';
 import { toast } from '../composables/useToast';
 import { prettyPrintHtml, buildHtmlPreviewSrcdoc } from '../utils/prettyHtml';
+import KvEditor from '../components/KvEditor.vue';
 import {
   createLoginProfileId,
   deleteLoginProfileRemote,
@@ -916,6 +1222,7 @@ import {
   fetchLoginProfiles,
   importLoginProfile,
   isProfileAuthStale,
+  probeLoginProfile,
   profileHasAuth,
   upsertLoginProfile,
   type ScrapeLoginProfile,
@@ -1173,6 +1480,12 @@ function openDrawer(which: 'demo' | 'profile' | 'task' | 'settings') {
   showSettingsDrawer.value = which === 'settings';
 }
 
+function onApiLoginProfilePick() {
+  if (selectedLoginProfileId.value) {
+    taskRequiresLogin.value = true;
+  }
+}
+
 type ScraplingTab = 'fetch' | 'select' | 'api' | 'xhs';
 
 function switchTab(tab: ScraplingTab) {
@@ -1372,6 +1685,14 @@ const profileForm = reactive({
   cookies_json: '',
   auth_updated_at: null as number | null,
   refresh_interval_hours: 168,
+  keep_alive_enabled: true,
+  keep_alive_interval_hours: 24,
+  probe_url: '',
+  last_probe_at: null as number | null,
+  last_probe_status: null as string | null,
+  last_probe_message: '',
+  last_probe_url: '',
+  auth_status: 'missing' as string | null,
 });
 
 const scrapeTasks = ref<ScrapeTask[]>([]);
@@ -1385,6 +1706,7 @@ const tasksError = ref('');
 
 const authLoginSessionId = ref('');
 const authLoginBusy = ref(false);
+const profileProbeBusy = ref(false);
 
 const advancedOptions = reactive({
   timeout: null as number | null,
@@ -1403,6 +1725,14 @@ const profileFormAsProfile = computed((): ScrapeLoginProfile => ({
   cookies_json: profileForm.cookies_json,
   auth_updated_at: profileForm.auth_updated_at,
   refresh_interval_hours: profileForm.refresh_interval_hours,
+  keep_alive_enabled: profileForm.keep_alive_enabled,
+  keep_alive_interval_hours: profileForm.keep_alive_interval_hours,
+  probe_url: profileForm.probe_url,
+  last_probe_at: profileForm.last_probe_at,
+  last_probe_status: profileForm.last_probe_status,
+  last_probe_message: profileForm.last_probe_message,
+  last_probe_url: profileForm.last_probe_url,
+  auth_status: profileForm.auth_status,
   created_at: 0,
   updated_at: 0,
 }));
@@ -1693,6 +2023,16 @@ function loginProfileLabel(profileId?: string | null) {
   return profile?.site_name || profileId;
 }
 
+function profileProbeStatusLabel(profile: ScrapeLoginProfile | undefined) {
+  const status = profile?.auth_status || profile?.last_probe_status;
+  if (status === 'valid') return '已验证';
+  if (status === 'expired') return '已失效';
+  if (status === 'error') return '验证失败';
+  if (status === 'stale') return '待续期';
+  if (status === 'missing') return '无登录态';
+  return isProfileAuthStale(profile || profileFormAsProfile.value) ? '建议刷新' : '未验证';
+}
+
 function resetProfileForm() {
   const empty = emptyLoginProfileFields();
   profileForm.site_name = empty.site_name;
@@ -1701,6 +2041,14 @@ function resetProfileForm() {
   profileForm.cookies_json = empty.cookies_json;
   profileForm.auth_updated_at = empty.auth_updated_at ?? null;
   profileForm.refresh_interval_hours = empty.refresh_interval_hours;
+  profileForm.keep_alive_enabled = empty.keep_alive_enabled ?? true;
+  profileForm.keep_alive_interval_hours = empty.keep_alive_interval_hours ?? 24;
+  profileForm.probe_url = empty.probe_url || '';
+  profileForm.last_probe_at = empty.last_probe_at ?? null;
+  profileForm.last_probe_status = empty.last_probe_status ?? null;
+  profileForm.last_probe_message = empty.last_probe_message || '';
+  profileForm.last_probe_url = empty.last_probe_url || '';
+  profileForm.auth_status = empty.auth_status ?? 'missing';
 }
 
 function loadLoginProfile(profile: ScrapeLoginProfile) {
@@ -1711,6 +2059,14 @@ function loadLoginProfile(profile: ScrapeLoginProfile) {
   profileForm.cookies_json = profile.cookies_json || '';
   profileForm.auth_updated_at = profile.auth_updated_at ?? null;
   profileForm.refresh_interval_hours = profile.refresh_interval_hours || 168;
+  profileForm.keep_alive_enabled = profile.keep_alive_enabled ?? true;
+  profileForm.keep_alive_interval_hours = profile.keep_alive_interval_hours || 24;
+  profileForm.probe_url = profile.probe_url || '';
+  profileForm.last_probe_at = profile.last_probe_at ?? null;
+  profileForm.last_probe_status = profile.last_probe_status ?? null;
+  profileForm.last_probe_message = profile.last_probe_message || '';
+  profileForm.last_probe_url = profile.last_probe_url || '';
+  profileForm.auth_status = profile.auth_status ?? null;
   profileAdvancedOpen.value = true;
 }
 
@@ -1750,6 +2106,14 @@ async function saveLoginProfile(updateExisting = false) {
     cookies_json: profileForm.cookies_json,
     auth_updated_at: profileForm.auth_updated_at,
     refresh_interval_hours: profileForm.refresh_interval_hours || 168,
+    keep_alive_enabled: profileForm.keep_alive_enabled,
+    keep_alive_interval_hours: profileForm.keep_alive_interval_hours || 24,
+    probe_url: profileForm.probe_url.trim(),
+    last_probe_at: profileForm.last_probe_at,
+    last_probe_status: profileForm.last_probe_status,
+    last_probe_message: profileForm.last_probe_message,
+    last_probe_url: profileForm.last_probe_url,
+    auth_status: profileForm.auth_status,
     created_at: existing?.created_at || now,
     updated_at: now,
   };
@@ -1793,6 +2157,46 @@ async function exportLoginProfileFile(profileId: string) {
 async function exportActiveProfile() {
   if (!activeProfileId.value) return;
   await exportLoginProfileFile(activeProfileId.value);
+}
+
+function replaceProfileInList(profile: ScrapeLoginProfile) {
+  loginProfiles.value = [profile, ...loginProfiles.value.filter((p) => p.id !== profile.id)];
+  if (activeProfileId.value === profile.id) {
+    loadLoginProfile(profile);
+  }
+}
+
+async function triggerProfileProbe(profileId = activeProfileId.value, silent = false) {
+  if (!profileId) {
+    if (!silent) toast.error('请先选择登录配置');
+    return null;
+  }
+  profileProbeBusy.value = true;
+  try {
+    const profile = await probeLoginProfile(profileId);
+    replaceProfileInList(profile);
+    if (!silent) {
+      if (profile.auth_status === 'valid') {
+        toast.success(`登录态验证通过：${profile.site_name}`);
+      } else {
+        toast.info(profile.last_probe_message || `登录态状态：${profileProbeStatusLabel(profile)}`);
+      }
+    }
+    return profile;
+  } catch (e: any) {
+    if (!silent) toast.error(e?.message || '登录态验证失败');
+    return null;
+  } finally {
+    profileProbeBusy.value = false;
+  }
+}
+
+async function bulkProbeStaleProfiles() {
+  const staleProfiles = loginProfiles.value.filter((profile) => isProfileAuthStale(profile));
+  for (const profile of staleProfiles) {
+    await triggerProfileProbe(profile.id, true);
+  }
+  toast.success('批量验证完成');
 }
 
 async function onImportProfileFile(ev: Event) {
@@ -1851,6 +2255,20 @@ function validateBeforeRun(task?: ScrapeTask): string | null {
   }
   warnIfAuthStale(profile);
   return null;
+}
+
+async function ensureLoginProfileReady(task?: ScrapeTask) {
+  const requiresLogin = task?.requires_login ?? taskRequiresLogin.value;
+  if (!requiresLogin) return true;
+  const profileId = task?.login_profile_id || selectedLoginProfileId.value;
+  if (!profileId) return false;
+  const profile = loginProfiles.value.find((p) => p.id === profileId);
+  if (!profile) return false;
+  if (!isProfileAuthStale(profile) && profile.auth_status !== 'expired') {
+    return true;
+  }
+  const refreshed = await triggerProfileProbe(profileId, true);
+  return !!refreshed && refreshed.auth_status !== 'expired' && profileHasAuth(refreshed);
 }
 
 async function reloadTasks(selectFirst = false) {
@@ -2053,17 +2471,92 @@ function loadTask(task: ScrapeTask) {
   clearSelectFormatState();
 }
 
-type SaveTaskMode = 'save' | 'save_and_new';
+type SaveTaskMode = 'save' | 'save_and_new' | 'save_and_run';
+
+const showTaskSaveWizard = ref(false);
+const taskWizardStep = ref(1);
+const taskWizardSaving = ref(false);
+
+const wizardTargetUrl = computed(() => {
+  if (activeTab.value === 'fetch') return fetchForm.url.trim();
+  if (activeTab.value === 'api') return apiForm.url.trim();
+  if (activeTab.value === 'select') return selectForm.url.trim();
+  return '';
+});
+
+function closeTaskSaveWizard() {
+  showTaskSaveWizard.value = false;
+  taskWizardStep.value = 1;
+  taskWizardSaving.value = false;
+}
+
+function openTaskSaveWizard() {
+  if (activeTab.value === 'xhs') {
+    toast.error('小红书 Tab 请使用登录配置，不保存为通用抓取任务');
+    return;
+  }
+  if (!wizardTargetUrl.value) {
+    toast.error('请先填写目标 URL');
+    return;
+  }
+  if (activeTab.value === 'select' && !Object.keys(buildSelectors()).length) {
+    toast.error('结构化任务请至少填写一组字段');
+    return;
+  }
+  if (!taskNameInput.value.trim()) {
+    taskNameInput.value =
+      activeTab.value === 'fetch'
+        ? '页面抓取任务'
+        : activeTab.value === 'api'
+          ? '接口请求任务'
+          : '结构化提取任务';
+  }
+  taskWizardStep.value = 1;
+  showTaskSaveWizard.value = true;
+}
+
+function openTaskSaveWizardFromDrawer() {
+  closeDrawers();
+  openTaskSaveWizard();
+}
+
+function nextTaskWizardStep() {
+  if (taskWizardStep.value === 1) {
+    if (!taskNameInput.value.trim()) {
+      toast.error('请填写任务名称');
+      return;
+    }
+    taskWizardStep.value = 2;
+    return;
+  }
+  if (taskWizardStep.value === 2) {
+    if (taskRequiresLogin.value && !selectedLoginProfileId.value) {
+      toast.error('需要登录时请选择一个登录配置');
+      return;
+    }
+    taskWizardStep.value = 3;
+  }
+}
 
 function saveCurrentAsTask(mode: SaveTaskMode) {
   void saveCurrentAsTaskAsync(mode);
 }
 
-async function saveCurrentAsTaskAsync(mode: SaveTaskMode) {
+async function confirmTaskWizard(mode: SaveTaskMode) {
+  taskWizardSaving.value = true;
+  try {
+    const ok = await saveCurrentAsTaskAsync(mode);
+    if (ok) closeTaskSaveWizard();
+  } finally {
+    taskWizardSaving.value = false;
+  }
+}
+
+async function saveCurrentAsTaskAsync(mode: SaveTaskMode): Promise<boolean> {
   const tab = activeTab.value;
   if (tab === 'xhs') {
     toast.error('小红书 Tab 请使用登录配置，不保存为通用抓取任务');
-    return;
+    return false;
   }
   const name =
     taskNameInput.value.trim() ||
@@ -2072,15 +2565,15 @@ async function saveCurrentAsTaskAsync(mode: SaveTaskMode) {
     tab === 'fetch' ? fetchForm.url.trim() : tab === 'api' ? apiForm.url.trim() : selectForm.url.trim();
   if (!url) {
     toast.error('请先填写目标 URL');
-    return;
+    return false;
   }
   if (tab === 'select' && !Object.keys(buildSelectors()).length) {
     toast.error('结构化任务请至少填写一组字段');
-    return;
+    return false;
   }
   if (taskRequiresLogin.value && !selectedLoginProfileId.value) {
     toast.error('需要登录时请选择一个登录配置');
-    return;
+    return false;
   }
 
   const now = Date.now();
@@ -2107,15 +2600,22 @@ async function saveCurrentAsTaskAsync(mode: SaveTaskMode) {
     if (mode === 'save_and_new') {
       resetTaskForm();
       toast.success(isUpdate ? '任务已更新，可继续录入新任务' : '任务已保存，可继续录入新任务');
-    } else {
-      activeTaskId.value = saved.id;
-      taskNameInput.value = saved.name;
-      taskRequiresLogin.value = !!saved.requires_login;
-      selectedLoginProfileId.value = saved.login_profile_id || '';
-      toast.success(isUpdate ? '任务已保存' : '任务已创建');
+      return true;
     }
+
+    activeTaskId.value = saved.id;
+    taskNameInput.value = saved.name;
+    taskRequiresLogin.value = !!saved.requires_login;
+    selectedLoginProfileId.value = saved.login_profile_id || '';
+    toast.success(isUpdate ? '任务已保存' : '任务已创建');
+
+    if (mode === 'save_and_run') {
+      await runTask(saved);
+    }
+    return true;
   } catch (e: any) {
     toast.error(e?.message || '保存任务失败');
+    return false;
   }
 }
 
@@ -2138,6 +2638,10 @@ async function runTask(task: ScrapeTask) {
   const err = validateBeforeRun(task);
   if (err) {
     toast.error(err);
+    return;
+  }
+  if (!(await ensureLoginProfileReady(task))) {
+    toast.error('登录态探活失败或已失效，请重新登录后再试');
     return;
   }
   loadTask(task);
@@ -2386,6 +2890,12 @@ async function handleFetch(task?: ScrapeTask) {
     toast.error(err);
     return;
   }
+  if (!(await ensureLoginProfileReady(task))) {
+    const msg = '登录态探活失败或已失效，请重新登录后再试';
+    fetchError.value = msg;
+    toast.error(msg);
+    return;
+  }
   if (!fetchForm.url.trim()) {
     fetchError.value = '请输入 URL';
     return;
@@ -2431,6 +2941,12 @@ async function handleSelect(task?: ScrapeTask) {
     toast.error(err);
     return;
   }
+  if (!(await ensureLoginProfileReady(task))) {
+    const msg = '登录态探活失败或已失效，请重新登录后再试';
+    selectError.value = msg;
+    toast.error(msg);
+    return;
+  }
   const selectors = buildSelectors();
   if (!selectForm.url.trim()) {
     selectError.value = '请输入 URL';
@@ -2471,6 +2987,12 @@ async function handleApiRequest(task?: ScrapeTask) {
   if (err) {
     apiError.value = err;
     toast.error(err);
+    return;
+  }
+  if (!(await ensureLoginProfileReady(task))) {
+    const msg = '登录态探活失败或已失效，请重新登录后再试';
+    apiError.value = msg;
+    toast.error(msg);
     return;
   }
   if (!apiForm.url.trim()) {
@@ -2644,7 +3166,9 @@ onMounted(async () => {
 .workspace {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 0;
+  padding: 16px 18px 18px;
+  min-height: calc(100vh - 220px);
 }
 .workspace__head {
   display: flex;
@@ -2652,7 +3176,312 @@ onMounted(async () => {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  padding-bottom: 14px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--border-light);
 }
+.workspace__pane {
+  display: grid;
+  grid-template-columns: minmax(320px, 1fr) minmax(280px, 1fr);
+  gap: 16px;
+  align-items: start;
+  min-height: 0;
+}
+.workspace__pane--api {
+  grid-template-columns: minmax(360px, 1.05fr) minmax(300px, 0.95fr);
+}
+.workspace__form {
+  min-width: 0;
+}
+.workspace__result {
+  min-width: 0;
+  position: sticky;
+  top: 16px;
+  align-self: start;
+  max-height: calc(100vh - 180px);
+}
+.result-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 420px;
+  max-height: calc(100vh - 180px);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  overflow: hidden;
+}
+.result-panel__head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border-light);
+  background: var(--bg-surface);
+  flex-shrink: 0;
+}
+.result-panel__title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.result-panel__status {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.result-panel__meta {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.result-panel__body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+}
+.result-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 32px 20px;
+  text-align: center;
+  border: 1px dashed var(--border-light);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  min-height: 280px;
+}
+.result-empty__title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.result-empty__desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-muted);
+  max-width: 28ch;
+}
+
+.api-panel {
+  gap: 16px;
+}
+.api-request-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--bg-elevated);
+}
+.api-request-bar__method {
+  flex: 0 0 92px;
+  padding: 9px 10px;
+  border: none;
+  border-right: 1px solid var(--border-light);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 700;
+  outline: none;
+  cursor: pointer;
+}
+.api-request-bar__method--get {
+  color: var(--success);
+  background: rgba(var(--success-rgb), 0.08);
+}
+.api-request-bar__method--post {
+  color: var(--accent);
+  background: rgba(var(--accent-rgb), 0.08);
+}
+.api-request-bar__method:focus {
+  box-shadow: inset 0 0 0 2px var(--accent-soft);
+}
+.api-request-bar__url {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 13px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13.5px;
+  font-family: var(--font-mono);
+  outline: none;
+}
+.api-request-bar__url:focus {
+  box-shadow: inset 0 0 0 2px var(--accent-soft);
+}
+.api-request-bar__send {
+  flex-shrink: 0;
+  min-width: 84px;
+  border-radius: 0;
+  border-left: 1px solid var(--border-light);
+}
+.workspace__pane--api .workspace__form {
+  min-width: 0;
+}
+.api-sections {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.api-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+}
+.api-section--body {
+  padding: 12px;
+}
+.api-section__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.api-section__title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.api-section__body-type {
+  padding: 5px 10px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+}
+.api-body-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-family: var(--font-mono);
+  line-height: 1.5;
+  resize: vertical;
+  outline: none;
+  min-height: 120px;
+}
+.api-body-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.api-body-input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.api-auth-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px dashed var(--border-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  position: relative;
+  z-index: 2;
+}
+.api-auth-section .form-group {
+  margin: 0;
+}
+.api-auth-section .auth-bind-row__select {
+  padding: 9px 13px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 13.5px;
+  cursor: pointer;
+  appearance: auto;
+}
+.api-auth-section .auth-bind-row__select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.api-auth-section .auth-bind-row__select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  outline: none;
+}
+.api-panel__footer {
+  margin-top: 2px;
+}
+
+@media (max-width: 960px) {
+  .workspace__pane,
+  .workspace__pane--api {
+    grid-template-columns: 1fr;
+  }
+  .workspace__result {
+    position: static;
+    max-height: none;
+  }
+  .result-panel {
+    min-height: 300px;
+    max-height: min(520px, 60vh);
+  }
+  .api-sections {
+    grid-template-columns: 1fr;
+  }
+  .api-request-bar {
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+  .api-request-bar__method {
+    flex: 0 0 auto;
+    border-right: none;
+    border-bottom: 1px solid var(--border-light);
+    border-radius: var(--radius-sm) 0 0 0;
+  }
+  .api-request-bar__url {
+    flex: 1 1 100%;
+    order: 2;
+    border-top: 1px solid var(--border-light);
+    border-radius: 0;
+  }
+  .api-request-bar__send {
+    margin-left: auto;
+    order: 3;
+    border-left: none;
+    border-top: 1px solid var(--border-light);
+    width: 100%;
+    justify-content: center;
+  }
+  .workspace__pane--api .workspace__form {
+    min-width: 0;
+  }
+}
+
 .settings-preview {
   margin-left: 6px;
   font-size: 11px;
@@ -2863,6 +3692,39 @@ onMounted(async () => {
   background: rgba(var(--warning-rgb), 0.15);
   color: var(--warning);
 }
+.auth-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: var(--radius-full);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.auth-status-pill--valid {
+  background: rgba(var(--success-rgb), 0.15);
+  color: var(--success);
+}
+.auth-status-pill--expired {
+  background: rgba(var(--danger-rgb, 220, 38, 38), 0.15);
+  color: var(--danger, #dc2626);
+}
+.auth-status-pill--stale {
+  background: rgba(var(--warning-rgb), 0.15);
+  color: var(--warning);
+}
+.auth-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--text-muted);
+  flex: 0 0 auto;
+}
+.auth-status-dot--valid { background: var(--success); }
+.auth-status-dot--expired { background: var(--danger, #dc2626); }
+.auth-status-dot--stale { background: var(--warning); }
 .demo-card__auth-actions {
   display: flex;
   flex-wrap: wrap;
@@ -3012,6 +3874,17 @@ onMounted(async () => {
   flex-wrap: wrap;
   gap: 8px;
 }
+.drawer-section__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.drawer-section__head .drawer-section__title {
+  margin-bottom: 0;
+}
 .task-empty {
   padding: 16px;
   border-radius: var(--radius-md);
@@ -3035,6 +3908,12 @@ onMounted(async () => {
   flex-direction: column;
   gap: 8px;
 }
+.task-card--auth-valid {
+  border-color: rgba(var(--success-rgb), 0.45);
+}
+.task-card--auth-expired {
+  border-color: rgba(var(--danger-rgb, 220, 38, 38), 0.45);
+}
 .task-card--active {
   border-color: var(--accent);
   box-shadow: 0 0 0 1px var(--accent);
@@ -3046,6 +3925,79 @@ onMounted(async () => {
 .task-card__meta--auth { color: var(--accent, #2563eb); }
 .field-hint--auth { color: var(--accent, #2563eb); font-weight: 500; }
 .field-hint--warn { color: var(--warning, #d97706); }
+.auth-bind-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.auth-profile-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+.auth-profile-panel__actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.auth-profile-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(var(--accent-rgb), 0.18);
+  background: rgba(var(--accent-rgb), 0.06);
+}
+.auth-profile-card--empty {
+  border-style: dashed;
+  background: var(--bg-elevated);
+}
+.auth-profile-card__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.auth-profile-card__label {
+  margin: 0 0 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.auth-profile-card__title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.auth-profile-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.auth-bind-picker {
+  position: relative;
+}
+.auth-bind-picker summary {
+  list-style: none;
+}
+.auth-bind-picker summary::-webkit-details-marker {
+  display: none;
+}
+.auth-bind-picker__body {
+  margin-top: 8px;
+  min-width: 240px;
+}
+.auth-bind-row__select {
+  width: 100%;
+  min-width: 220px;
+}
 
 .page-title {
   font-size: 22px; font-weight: 700; margin: 0 0 4px;
@@ -3079,12 +4031,15 @@ onMounted(async () => {
 .status-chip--ok { background: rgba(var(--success-rgb), 0.15); color: var(--success); }
 .status-chip--warn { background: rgba(var(--warning-rgb), 0.15); color: var(--warning); }
 
-.tab-bar { display: flex; gap: 8px; margin-bottom: 20px; }
+.tab-bar { display: flex; gap: 6px; margin-bottom: 0; flex-wrap: wrap; }
+.workspace__head .tab-bar { margin-bottom: 0; }
 .tab-btn {
-  padding: 8px 18px; border: 1px solid var(--border-light); border-radius: var(--radius-full);
+  padding: 7px 16px; border: 1px solid transparent; border-radius: var(--radius-sm);
   background: transparent; color: var(--text-secondary); font-size: 13px; font-weight: 600; cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
-.tab-btn--active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.tab-btn:hover { background: var(--bg-elevated); color: var(--text-primary); }
+.tab-btn--active { background: var(--accent-soft); border-color: rgba(var(--accent-rgb), 0.25); color: var(--accent); }
 
 .form-panel {
   display: flex; flex-direction: column; gap: 14px;
@@ -3094,6 +4049,8 @@ onMounted(async () => {
 .form-group { display: flex; flex-direction: column; gap: 6px; }
 .form-group label { font-size: 12.5px; color: var(--text-secondary); font-weight: 500; }
 .form-group input, .form-group select {
+  width: 100%;
+  box-sizing: border-box;
   padding: 9px 13px; border: 1px solid var(--border-light); border-radius: var(--radius-sm);
   background: var(--bg-elevated); color: var(--text-primary); font-size: 13.5px; outline: none;
 }
@@ -3158,11 +4115,20 @@ onMounted(async () => {
 .btn-icon:hover { color: var(--error); border-color: var(--error); }
 
 .fetch-result, .select-result { margin-top: 14px; }
+.fetch-result--panel {
+  margin-top: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.fetch-result--panel .fetch-result__meta { flex-shrink: 0; }
 .fetch-result__meta { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 .meta-tag {
   font-size: 11px; font-weight: 600; padding: 3px 10px; border-radius: var(--radius-sm);
   background: var(--accent-soft); color: var(--accent);
 }
+.meta-tag--ok { background: rgba(var(--success-rgb), 0.15); color: var(--success); }
 .meta-tag--warn { background: rgba(var(--warning-rgb), 0.15); color: var(--warning); }
 .meta-tag--ai { background: rgba(var(--accent-rgb, 99, 102, 241), 0.12); color: var(--accent); }
 
@@ -3186,6 +4152,12 @@ onMounted(async () => {
   background: var(--bg-elevated); border: 1px solid var(--border-light);
   font-family: var(--font-mono); font-size: 12.5px; line-height: 1.65;
   white-space: pre-wrap; word-break: break-word; max-height: 480px; overflow: auto;
+}
+.fetch-result__content--fill {
+  flex: 1;
+  max-height: none;
+  min-height: 180px;
+  background: var(--bg-surface);
 }
 .fetch-result__preview {
   width: 100%; min-height: 360px; max-height: 480px;
@@ -3220,4 +4192,71 @@ onMounted(async () => {
 .btn-sm { padding: 5px 12px; font-size: 12px; }
 .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.6s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+.auth-bind-row__select--full {
+  width: 100%;
+  min-width: 0;
+  margin-top: 8px;
+}
+.drawer--wizard {
+  width: min(520px, 96vw);
+}
+.wizard-steps {
+  display: flex;
+  gap: 8px;
+  list-style: none;
+  margin: 0 0 16px;
+  padding: 0;
+}
+.wizard-steps li {
+  flex: 1;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 8px 6px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-light);
+  color: var(--text-muted);
+  background: var(--bg-elevated);
+}
+.wizard-steps__item--active {
+  color: var(--accent) !important;
+  border-color: var(--accent) !important;
+  background: var(--accent-soft) !important;
+}
+.wizard-steps__item--done {
+  color: var(--success) !important;
+  border-color: rgba(var(--success-rgb), 0.45) !important;
+}
+.wizard-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.wizard-summary {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-light);
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wizard-summary p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+.wizard-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.wizard-actions--stack {
+  flex-direction: column;
+  align-items: stretch;
+}
 </style>

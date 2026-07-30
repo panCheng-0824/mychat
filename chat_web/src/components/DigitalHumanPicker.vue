@@ -12,7 +12,10 @@
           <span v-else>{{ (selected.name || '?').slice(0, 4) }}</span>
         </div>
         <div class="dh-picker__meta">
-          <strong>{{ selected.name }}</strong>
+          <strong>
+            {{ selected.name }}
+            <span v-if="!isOnline(selected)" class="dh-picker__offline-warn">(已下线)</span>
+          </strong>
           <span>{{ selected.code }}</span>
         </div>
       </div>
@@ -33,14 +36,14 @@
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
             </button>
           </div>
-          <p class="dh-picker-modal__hint">以下为数字人模块中已配置的角色卡，点击卡片即可绑定</p>
-          <div v-if="!items.length" class="dh-picker-modal__empty">
-            <p>暂无数字人</p>
-            <span>请先在「数字人」页面创建并下载资源</span>
+          <p class="dh-picker-modal__hint">以下为数字人模块中已配置的角色卡，仅显示已上线的数字人，点击卡片即可绑定</p>
+          <div v-if="!onlineItems.length" class="dh-picker-modal__empty">
+            <p>暂无可用数字人</p>
+            <span>请先在「数字人」页面创建并上线数字人</span>
           </div>
           <div v-else class="dh-picker-grid">
             <button
-              v-for="item in items"
+              v-for="item in onlineItems"
               :key="item.id"
               type="button"
               class="dh-pick-card"
@@ -61,8 +64,8 @@
               <div class="dh-pick-card__body">
                 <h4>{{ item.name }}</h4>
                 <p class="dh-pick-card__code">{{ item.code }}</p>
-                <p class="dh-pick-card__path">{{ avatarNameOf(item) }}</p>
-                <p v-if="!previewOf(item)" class="dh-pick-card__no-preview">未配置预览图（preview_url 为空）</p>
+                <p class="dh-pick-card__path" :title="avatarNameOf(item)">{{ avatarNameOf(item) }}</p>
+                <p v-if="!previewOf(item)" class="dh-pick-card__no-preview">未配置预览图</p>
                 <a
                   v-if="previewOf(item) && imgFailed.has(item.id)"
                   class="dh-pick-card__preview-link"
@@ -98,6 +101,11 @@ const imgFailed = ref<Set<string>>(new Set());
 
 const selected = computed(() =>
   props.items.find(d => d.id === props.modelValue) ?? null,
+);
+
+/** 只展示已上线的数字人 */
+const onlineItems = computed(() =>
+  props.items.filter(d => isOnline(d)),
 );
 
 function previewOf(item: DigitalHuman) {
@@ -177,6 +185,7 @@ useModal(showPicker, closePicker);
 .dh-picker__meta { min-width: 0; }
 .dh-picker__meta strong { display: block; font-size: 14px; color: var(--text-primary); }
 .dh-picker__meta span { font-size: 12px; color: var(--text-muted); font-family: var(--font-mono); }
+.dh-picker__offline-warn { color: #d97706; font-weight: 600; font-size: 12px; }
 .dh-picker__placeholder { flex: 1; display: flex; flex-direction: column; gap: 2px; }
 .dh-picker__placeholder span { font-size: 14px; color: var(--text-secondary); }
 .dh-picker__placeholder small { font-size: 11px; color: var(--text-muted); }
@@ -188,7 +197,7 @@ useModal(showPicker, closePicker);
   backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; z-index: 1100;
 }
 .dh-picker-modal {
-  width: min(720px, 92vw); max-height: 85vh; overflow: hidden;
+  width: min(860px, 94vw); max-height: 88vh; overflow: hidden;
   display: flex; flex-direction: column;
   background: var(--bg-surface); border: 1px solid var(--border-light);
   border-radius: var(--radius-lg); padding: 20px 24px; box-shadow: var(--shadow-float);
@@ -203,7 +212,7 @@ useModal(showPicker, closePicker);
 .dh-picker-modal__hint { margin: 0 0 16px; font-size: 13px; color: var(--text-muted); }
 .dh-picker-modal__empty { text-align: center; padding: 40px 20px; color: var(--text-muted); }
 .dh-picker-grid {
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
   gap: 12px; overflow-y: auto; padding: 2px;
 }
 .dh-pick-card {
@@ -215,14 +224,24 @@ useModal(showPicker, closePicker);
 .dh-pick-card--selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent-soft); }
 .dh-pick-card--online { border-color: rgba(var(--accent-rgb), 0.35); }
 .dh-pick-card__preview {
-  position: relative; height: 120px; background: var(--bg-surface);
+  position: relative;
+  aspect-ratio: 3 / 4;
+  min-height: 200px;
+  background: var(--bg-surface);
   display: flex; align-items: center; justify-content: center;
+  overflow: hidden;
 }
-.dh-pick-card__preview img { width: 100%; height: 100%; object-fit: cover; }
+.dh-pick-card__preview img {
+  width: 100%; height: 100%;
+  object-fit: cover;
+  object-position: center top;
+  display: block;
+}
 .dh-pick-card__placeholder { font-size: 36px; font-weight: 700; color: var(--text-muted); }
 .dh-pick-card__badge {
   position: absolute; top: 6px; right: 6px; font-size: 10px;
   padding: 2px 7px; border-radius: 999px; background: rgba(0,0,0,0.55); color: #fff;
+  z-index: 1;
 }
 .dh-pick-card__badge--online { background: #059669; }
 .dh-pick-card__badge--ready { background: #0284c7; }
@@ -232,11 +251,18 @@ useModal(showPicker, closePicker);
   position: absolute; top: 6px; left: 6px; width: 22px; height: 22px;
   border-radius: 50%; background: var(--accent); color: #fff;
   display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700;
+  z-index: 1;
 }
-.dh-pick-card__body { padding: 10px 12px; }
-.dh-pick-card__body h4 { margin: 0 0 4px; font-size: 14px; color: var(--text-primary); }
+.dh-pick-card__body { padding: 8px 10px 10px; }
+.dh-pick-card__body h4 {
+  margin: 0 0 2px; font-size: 14px; color: var(--text-primary);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .dh-pick-card__code { margin: 0; font-size: 11px; color: var(--accent); font-family: var(--font-mono); }
-.dh-pick-card__path { margin: 4px 0 0; font-size: 10px; color: var(--text-muted); word-break: break-all; }
+.dh-pick-card__path {
+  margin: 4px 0 0; font-size: 10px; color: var(--text-muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .dh-pick-card__no-preview { margin: 6px 0 0; font-size: 11px; color: var(--text-muted); }
 .dh-pick-card__preview-link {
   display: inline-block;

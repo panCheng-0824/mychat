@@ -14,6 +14,14 @@ export interface ScrapeLoginProfile {
   cookies_json: string;
   auth_updated_at?: number | null;
   refresh_interval_hours: number;
+  keep_alive_enabled?: boolean;
+  keep_alive_interval_hours?: number;
+  probe_url?: string;
+  last_probe_at?: number | null;
+  last_probe_status?: 'valid' | 'expired' | 'error' | 'stale' | 'unknown' | 'missing' | string | null;
+  last_probe_message?: string | null;
+  last_probe_url?: string | null;
+  auth_status?: 'valid' | 'expired' | 'error' | 'stale' | 'unknown' | 'missing' | string | null;
   created_at: number;
   updated_at: number;
   has_auth?: boolean;
@@ -36,6 +44,7 @@ export function profileHasAuth(profile: ScrapeLoginProfile) {
 }
 
 export function isProfileAuthStale(profile: ScrapeLoginProfile) {
+  if (profile.auth_status === 'expired') return true;
   if (profile.auth_stale != null) return profile.auth_stale;
   if (!profileHasAuth(profile)) return true;
   const updated = profile.auth_updated_at || 0;
@@ -82,6 +91,13 @@ export async function exportLoginProfile(profileId: string): Promise<Record<stri
   return unwrap(data).export;
 }
 
+export async function probeLoginProfile(profileId: string): Promise<ScrapeLoginProfile> {
+  const { data } = await client.post<ApiResponse<{ profile: ScrapeLoginProfile }>>(
+    `/scrapling/login-profiles/${profileId}/probe`,
+  );
+  return unwrap(data).profile;
+}
+
 export function emptyLoginProfileFields(): Omit<ScrapeLoginProfile, 'id' | 'created_at' | 'updated_at'> {
   return {
     site_name: '',
@@ -90,6 +106,14 @@ export function emptyLoginProfileFields(): Omit<ScrapeLoginProfile, 'id' | 'crea
     cookies_json: '',
     auth_updated_at: null,
     refresh_interval_hours: 168,
+    keep_alive_enabled: true,
+    keep_alive_interval_hours: 24,
+    probe_url: '',
+    last_probe_at: null,
+    last_probe_status: null,
+    last_probe_message: '',
+    last_probe_url: '',
+    auth_status: 'missing',
   };
 }
 

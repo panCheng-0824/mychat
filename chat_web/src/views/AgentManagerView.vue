@@ -72,8 +72,8 @@
               <p><strong>文本</strong>：{{ modelDetailText(selectedAgent.modelConfigId) }}</p>
               <p><strong>语音识别</strong>：{{ voiceModelDetailText(selectedAgent.asrModelConfigId, 'asr') }}</p>
               <p><strong>语音合成</strong>：{{ voiceModelDetailText(selectedAgent.ttsModelConfigId, 'tts') }}</p>
-              <p v-if="selectedAgent.ttsModelConfigId && selectedAgent.ttsSpeaker">
-                <strong>TTS Speaker</strong>：{{ selectedAgent.ttsSpeaker }}
+              <p v-if="selectedAgent.ttsModelConfigId">
+                <strong>TTS Speaker</strong>：{{ selectedAgent.ttsSpeaker || '使用默认' }}
               </p>
             </div>
 
@@ -158,33 +158,49 @@
             <p v-if="!ttsModelConfigs.length" class="field-hint">暂无 tts 类型模型，请先在「模型」页面添加</p>
           </div>
           <div v-if="form.tts_model_config_id && formTtsSpeakerOptions.length" class="form-group">
-            <label>TTS Speaker <span class="req">*</span></label>
+            <label>TTS Speaker</label>
             <select v-model="form.tts_speaker">
-              <option v-for="s in formTtsSpeakerOptions" :key="s" :value="s">{{ s }}</option>
+              <option value="">使用默认</option>
+              <option v-for="s in formTtsSpeakerOptions" :key="s.value" :value="s.value">{{ s.label }}</option>
             </select>
-            <p class="field-hint">选项来自所选 TTS 模型的 Speaker 配置</p>
+            <p class="field-hint">留空继承模型默认；手动选择覆盖。选项来自所选 TTS 模型。</p>
           </div>
           <div class="form-group">
             <label>数字人引擎</label>
             <select v-model="form.avatar_engine">
+              <option value="none">不使用数字人</option>
               <option value="live2d">Live2D（Cubism 内置）</option>
               <option value="liteavatar">LiteAvatar（已配置数字人）</option>
+              <option value="liveact">LiveAct（已配置数字人）</option>
             </select>
           </div>
-          <div v-if="form.avatar_engine === 'live2d'" class="form-group">
-            <label>Live2D 模型</label>
-            <select v-model="form.live2d_model">
-              <option value="">按性别自动选择</option>
-              <option v-for="m in live2dModels" :key="m.id" :value="m.id">{{ m.label }}</option>
-            </select>
-            <p class="field-hint">自由对话舞台卡片翻转后展示；留空则按性别匹配 Cubism 示例模型</p>
-          </div>
-          <div v-else class="form-group">
-            <label>绑定数字人 <span class="req">*</span></label>
-            <DigitalHumanPicker v-model="form.digital_human_id" :items="digitalHumans" />
-            <p v-if="!digitalHumans.length" class="field-hint">暂无数字人，请先在「数字人」页面创建并下载资源</p>
-            <p v-else class="field-hint">需同时绑定 TTS 模型，用于 LiteAvatar 口型同步语音</p>
-          </div>
+          <template v-if="form.avatar_engine !== 'none'">
+            <div v-if="form.avatar_engine === 'live2d'" class="form-group">
+              <label>绑定数字人 <span class="req">*</span></label>
+              <DigitalHumanPicker
+                v-model="form.digital_human_id"
+                :items="live2dDigitalHumans"
+              />
+              <p v-if="!live2dDigitalHumans.length" class="field-hint">
+                暂无 Live2D 数字人，请先在「数字人」页面创建并上线
+              </p>
+              <p v-else class="field-hint">选择已上线的 Live2D 数字人卡片</p>
+            </div>
+            <div v-else class="form-group">
+              <label>绑定数字人 <span class="req">*</span></label>
+              <DigitalHumanPicker
+                v-model="form.digital_human_id"
+                :items="form.avatar_engine === 'liveact' ? liveactDigitalHumans : liteavatarDigitalHumans"
+              />
+              <p v-if="form.avatar_engine === 'liveact' && !liveactDigitalHumans.length" class="field-hint">
+                暂无 LiveAct 数字人，请先在「数字人」页面创建
+              </p>
+              <p v-else-if="!liteavatarDigitalHumans.length" class="field-hint">
+                暂无 LiteAvatar 数字人，请先在「数字人」页面创建并下载资源
+              </p>
+              <p v-else class="field-hint">需同时绑定 TTS 模型，用于数字人口型同步语音</p>
+            </div>
+          </template>
           <div class="form-group">
             <label>系统提示词 <span class="req">*</span></label>
             <textarea v-model="form.system_prompt" rows="4" placeholder="定义角色的知识范围、回答风格和行为准则..." />
@@ -254,6 +270,16 @@ const router = useRouter();
 const chatStore = useChatStore();
 const agents = ref<Agent[]>([]);
 const digitalHumans = ref<DigitalHuman[]>([]);
+/** 按引擎过滤数字人 */
+const live2dDigitalHumans = computed(() =>
+  digitalHumans.value.filter(d => (d.engine || 'liteavatar') === 'live2d'),
+);
+const liteavatarDigitalHumans = computed(() =>
+  digitalHumans.value.filter(d => (d.engine || 'liteavatar') === 'liteavatar'),
+);
+const liveactDigitalHumans = computed(() =>
+  digitalHumans.value.filter(d => (d.engine || 'liteavatar') === 'liveact'),
+);
 const modelConfigs = ref<ModelConfig[]>([]);
 const textModelConfigs = computed(() =>
   modelConfigs.value.filter(m => (m.modelType || 'text') === 'text'),
@@ -307,7 +333,7 @@ const form = reactive({
   tts_model_config_id: null as number | null,
   tts_speaker: '',
   live2d_model: '',
-  avatar_engine: 'live2d' as 'live2d' | 'liteavatar',
+  avatar_engine: 'none' as 'none' | 'live2d' | 'liteavatar' | 'liveact',
   digital_human_id: '',
 });
 
@@ -324,21 +350,18 @@ function syncFormTtsSpeaker() {
     form.tts_speaker = '';
     return;
   }
-  if (!options.includes(form.tts_speaker)) {
-    const modelDefault = formTtsModel.value?.ttsSpeaker || '';
-    form.tts_speaker = options.includes(modelDefault) ? modelDefault : options[0];
+  // 如果当前 speaker 仍有效（在选项值中）则保留，否则清空（使用默认）
+  const values = options.map(o => o.value);
+  if (form.tts_speaker && !values.includes(form.tts_speaker)) {
+    form.tts_speaker = '';
   }
 }
 
 watch(() => form.tts_model_config_id, () => syncFormTtsSpeaker());
 
-watch(() => form.avatar_engine, (engine) => {
-  if (engine === 'live2d') {
-    form.digital_human_id = '';
-  } else {
-    form.live2d_model = '';
-  }
-});
+watch(() => form.avatar_engine, () => {
+  form.digital_human_id = '';
+}, { flush: 'sync' });
 
 const avatarPreviewStyle = computed(() => {
   if (form.avatar) return { backgroundImage: `url(${form.avatar})`, backgroundSize: 'cover' };
@@ -370,6 +393,7 @@ async function loadDigitalHumans() {
       id: d.id as string,
       code: (d.code as string) || '',
       name: (d.name as string) || '',
+      engine: (d.engine as string) || 'liteavatar',
       previewUrl: (d.previewUrl as string) || (d.preview_url as string) || '',
       preview_url: (d.previewUrl as string) || (d.preview_url as string) || '',
       avatarName: (d.avatarName as string) || (d.avatar_name as string) || '',
@@ -417,13 +441,20 @@ function avatarEngineLabel(a: Agent) {
 }
 
 function live2dLabel(a: Agent) {
-  const engine = (a.avatarEngine || 'live2d').toLowerCase();
-  if (engine === 'liteavatar') {
-    const id = a.digitalHumanId?.trim();
-    if (!id) return 'LiteAvatar：未绑定';
+  const engine = (a.avatarEngine || 'none').toLowerCase();
+  if (engine === 'none') return '未启用';
+  // 优先用数字人卡片名称
+  const id = a.digitalHumanId?.trim();
+  if (id) {
     const dh = digitalHumans.value.find(d => d.id === id);
-    return dh ? `LiteAvatar：${dh.name}` : `LiteAvatar：${id}`;
+    if (dh) {
+      const prefix = engine === 'liveact' ? 'LiveAct' : engine === 'liteavatar' ? 'LiteAvatar' : 'Live2D';
+      return `${prefix}：${dh.name}`;
+    }
   }
+  if (engine === 'liteavatar') return 'LiteAvatar：未绑定';
+  if (engine === 'liveact') return 'LiveAct：未绑定';
+  // Live2D 兜底：modelNameForAgent
   const name = modelNameForAgent(a);
   const bound = a.live2dModel?.trim();
   if (bound) return `Live2D：${live2dModelLabel(name)}`;
@@ -436,7 +467,7 @@ function openCreateForm() {
   Object.assign(form, {
     name: '', nickname: '', gender: '', birth_date: '', system_prompt: '', personality: '', tags: '', hobbies: '', avatar: '',
     model_config_id: null, asr_model_config_id: null, tts_model_config_id: null, tts_speaker: '',
-    live2d_model: '', avatar_engine: 'live2d', digital_human_id: '',
+    live2d_model: '', avatar_engine: 'none', digital_human_id: '',
   });
   showForm.value = true;
 }
@@ -455,7 +486,7 @@ function openEditForm(a: Agent) {
     tts_model_config_id: a.ttsModelConfigId ?? null,
     tts_speaker: a.ttsSpeaker || '',
     live2d_model: a.live2dModel || '',
-    avatar_engine: (a.avatarEngine || 'live2d') as 'live2d' | 'liteavatar',
+    avatar_engine: (a.avatarEngine && a.avatarEngine !== 'none' ? a.avatarEngine : 'none') as 'none' | 'live2d' | 'liteavatar' | 'liveact',
     digital_human_id: a.digitalHumanId || '',
   });
   syncFormTtsSpeaker();
@@ -468,7 +499,7 @@ async function handleAvatarUpload(e: Event) {
   const f = (e.target as HTMLInputElement).files?.[0];
   if (!f) return;
   if (!f.type.startsWith('image/')) return toast.error('请选择图片文件');
-  if (f.size > 2 * 1024 * 1024) return toast.error('图片不能超过 2MB');
+  if (f.size > 10 * 1024 * 1024) return toast.error('图片不能超过 10MB');
   avatarUploading.value = true;
   try {
     form.avatar = await uploadAvatar(f);
@@ -485,14 +516,17 @@ async function handleAvatarUpload(e: Event) {
 async function handleSubmit() {
   if (!form.name.trim()) return toast.error('角色名称不能为空');
   if (!form.system_prompt.trim()) return toast.error('AI 角色需要填写系统提示词');
-  if (form.tts_model_config_id && formTtsSpeakerOptions.value.length && !form.tts_speaker.trim()) {
-    return toast.error('已绑定 TTS 模型，请选择 Speaker');
-  }
-  if (form.avatar_engine === 'liteavatar') {
-    if (!form.digital_human_id.trim()) return toast.error('LiteAvatar 模式需选择数字人');
-    if (!form.tts_model_config_id) return toast.error('LiteAvatar 模式需绑定 TTS 模型');
+  if (form.avatar_engine !== 'none') {
+    if (!form.digital_human_id.trim()) return toast.error('需选择数字人');
+    if (form.avatar_engine === 'liteavatar' || form.avatar_engine === 'liveact') {
+      if (!form.tts_model_config_id) return toast.error('需绑定 TTS 模型');
+    }
   }
   submitting.value = true;
+  // Live2D 从选中的数字人卡片读取模型名
+  const live2dModel = form.avatar_engine === 'live2d'
+    ? (digitalHumans.value.find(d => d.id === form.digital_human_id)?.avatar_name || form.live2d_model.trim())
+    : '';
   const p: Record<string, unknown> = {
     char_type: 'AI', name: form.name.trim(), system_prompt: form.system_prompt.trim(), tags: form.tags.trim(),
     nickname: form.nickname.trim(), gender: form.gender, birth_date: form.birth_date,
@@ -502,8 +536,8 @@ async function handleSubmit() {
     tts_model_config_id: form.tts_model_config_id,
     tts_speaker: form.tts_model_config_id ? form.tts_speaker.trim() : '',
     avatar_engine: form.avatar_engine,
-    live2d_model: form.avatar_engine === 'live2d' ? form.live2d_model.trim() : '',
-    digital_human_id: form.avatar_engine === 'liteavatar' ? form.digital_human_id.trim() : '',
+    live2d_model: live2dModel,
+    digital_human_id: form.avatar_engine !== 'none' ? form.digital_human_id.trim() : '',
   };
   try { if (isEditing.value && editingAgentId.value) await client.put(`/agents/${editingAgentId.value}`, p); else await client.post('/agents', p); closeForm(); await loadAgents(); }
   catch (e) { console.error('保存失败', e); toast.error('保存失败'); } finally { submitting.value = false; }

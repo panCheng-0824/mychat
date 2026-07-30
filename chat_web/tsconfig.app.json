@@ -6,7 +6,7 @@
     "ignoreDeprecations": "6.0",
     "baseUrl": ".",
     "paths": {
-      "@framework/*": ["../CubismSdkForWeb-5-r.5/Framework/src/*"]
+      "@framework/*": ["vendor/cubism-framework/*"]
     },
     "erasableSyntaxOnly": false,
     "verbatimModuleSyntax": false,
@@ -18,5 +18,5 @@
     "noFallthroughCasesInSwitch": true
   },
   "include": ["src/**/*.ts", "src/**/*.tsx", "src/**/*.vue"],
-  "exclude": ["src/live2d/sdk/**"]
+  "exclude": ["src/live2d/sdk/**", "vendor/cubism-framework/**"]
 }

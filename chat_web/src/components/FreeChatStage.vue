@@ -7,8 +7,11 @@ import type { Agent } from '../types';
 import { avatarGradient } from '../utils/avatar';
 import { useStagePositions, defaultStageLayout } from '../composables/useStagePositions';
 import { useChatStore } from '../stores/chatStore';
+import client from '../api/client';
+import { toast } from '../composables/useToast';
 import DigitalHumanView from './DigitalHumanView.vue';
 import LiteAvatarPlayer from './LiteAvatarPlayer.vue';
+import ProcessTrace, { type ProcessTraceEntry } from './ProcessTrace.vue';
 
 const CARD_W = 192;
 const CARD_H = 300;
@@ -28,42 +31,18 @@ const emit = defineEmits<{
 }>();
 
 const store = useChatStore();
-const processFeedRef = ref<HTMLElement | null>(null);
-const processLog = computed(() => store.processLog);
 const processLive = computed(
   () => store.runStatus === 'pending' || store.runStatus === 'generating',
 );
-
-const PHASE_LABEL: Record<string, string> = {
-  entry: '入口',
-  memory: '记忆',
-  scrape: '采集',
-  decision: '决策',
-  search: '联网',
-  llm: '思考',
-  tts: '语音',
-  oac: '数字人',
-  error: '错误',
-  done: '完成',
-  misc: '过程',
-};
-
-function phaseLabel(phase: string) {
-  return PHASE_LABEL[phase] || phase || '过程';
-}
-
-function formatProcessTime(ts: number) {
-  const d = new Date(ts);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
-}
-
-watch(
-  () => processLog.value.length,
-  async () => {
-    await nextTick();
-    const el = processFeedRef.value;
-    if (el) el.scrollTop = el.scrollHeight;
-  },
+const processEntries = computed<ProcessTraceEntry[]>(() =>
+  store.processLog.map(ev => ({
+    id: ev.id,
+    ts: ev.ts,
+    phase: ev.phase,
+    agent: ev.agent_name && ev.agent_name !== 'system' ? ev.agent_name : undefined,
+    level: (ev.level as 'info' | 'warn' | 'error') || 'info',
+    text: ev.content || '',
+  })),
 );
 
 const stageRef = ref<HTMLElement | null>(null);
@@ -286,13 +265,49 @@ onUnmounted(() => {
 });
 
 watch(() => props.groupId, () => {
-  flippedIds.value = new Set();
   lightsOff.value = true;
+  const list = aiAgents.value;
+  if (list.length === 1 && isLiteAvatar(list[0])) {
+    flippedIds.value = new Set([list[0].id]);
+  } else {
+    flippedIds.value = new Set();
+  }
 });
+
+/** 私聊单角色 LiteAvatar：自动翻到数字人，避免还要点卡片才建 WebRTC */
+watch(
+  () => aiAgents.value.map((a) => `${a.id}:${a.avatarEngine || ''}:${a.digitalHumanId || ''}`).join('|'),
+  () => {
+    const list = aiAgents.value;
+    if (list.length !== 1) return;
+    const only = list[0];
+    if (!only || !isLiteAvatar(only)) return;
+    if (flippedIds.value.has(only.id)) return;
+    flippedIds.value = new Set([only.id]);
+    lightsOff.value = true;
+  },
+  { immediate: true },
+);
 
 watch(() => [props.groupId, aiAgents.value.length], () => {
   measureStage();
 }, { flush: 'post' });
+
+/** 翻转后验证 LiteAvatar 数字人是否已上线 */
+watch(immersiveAgent, async (agent) => {
+  if (!agent || !isLiteAvatar(agent)) return;
+  const dhId = agent.digitalHumanId?.trim();
+  if (!dhId) return;
+  try {
+    const { data } = await client.get(`/digital-humans/${dhId}/status`);
+    const status = (data as { data?: { is_online?: boolean; status_label?: string } })?.data;
+    if (status && !status.is_online) {
+      toast.info(`数字人「${agent.nickname || agent.name}」已下线，请在数字人模块重新上线后查看`, 5000);
+    }
+  } catch {
+    // 网络错误静默忽略
+  }
+});
 </script>
 
 <template>
@@ -447,49 +462,15 @@ watch(() => [props.groupId, aiAgents.value.length], () => {
       </Transition>
     </div>
 
-    <!-- 内部动态滚屏：卡片 / 数字人模式均可见 -->
-    <section
-      class="stage-process"
-      :class="{ 'stage-process--immersive': isImmersive, 'stage-process--lights-off': lightsOff && isImmersive }"
-      aria-label="内部动态"
-    >
-      <header class="stage-process__head">
-        <span class="stage-process__title">内部动态</span>
-        <span
-          class="stage-process__live"
-          :class="{ 'stage-process__live--on': processLive }"
-        >
-          {{ processLive ? '实时' : '待命' }}
-        </span>
-        <button
-          v-if="processLog.length"
-          type="button"
-          class="stage-process__clear"
-          title="清空"
-          @click="store.clearProcessLog()"
-        >
-          清空
-        </button>
-      </header>
-      <div ref="processFeedRef" class="stage-process__feed">
-        <p v-if="!processLog.length" class="stage-process__empty">
-          聊天开始后，这里会滚动展示思考、联网、语音等内部步骤
-        </p>
-        <div
-          v-for="ev in processLog"
-          :key="ev.id"
-          class="stage-process__row"
-          :class="`stage-process__row--${ev.level}`"
-        >
-          <span class="stage-process__time">{{ formatProcessTime(ev.ts) }}</span>
-          <span class="stage-process__phase">{{ phaseLabel(ev.phase) }}</span>
-          <span v-if="ev.agent_name && ev.agent_name !== 'system'" class="stage-process__agent">
-            {{ ev.agent_name }}
-          </span>
-          <span class="stage-process__text">{{ ev.content }}</span>
-        </div>
-      </div>
-    </section>
+    <ProcessTrace
+      variant="pane"
+      :entries="processEntries"
+      title="内部动态"
+      :live="processLive"
+      max-height="168px"
+      empty-hint="聊天开始后，这里会滚动展示思考、联网、语音等内部步骤"
+      @clear="store.clearProcessLog()"
+    />
   </aside>
 </template>
 
@@ -506,150 +487,6 @@ watch(() => [props.groupId, aiAgents.value.length], () => {
   overflow: hidden;
 }
 
-.stage-process {
-  flex: 0 0 168px;
-  display: flex;
-  flex-direction: column;
-  border-top: 1px solid var(--border-light);
-  background: var(--bg-secondary);
-  min-height: 0;
-  z-index: 5;
-}
-
-.stage-process--immersive {
-  flex-basis: 140px;
-  background: rgba(10, 12, 16, 0.92);
-  border-top-color: rgba(255, 255, 255, 0.08);
-}
-
-.stage-process--lights-off {
-  background: rgba(0, 0, 0, 0.88);
-  border-top-color: rgba(255, 255, 255, 0.06);
-}
-
-.stage-process--immersive .stage-process__title,
-.stage-process--immersive .stage-process__text,
-.stage-process--immersive .stage-process__agent {
-  color: rgba(255, 255, 255, 0.88);
-}
-
-.stage-process--immersive .stage-process__time,
-.stage-process--immersive .stage-process__live,
-.stage-process--immersive .stage-process__empty,
-.stage-process--immersive .stage-process__clear {
-  color: rgba(255, 255, 255, 0.5);
-}
-
-.stage-process__head {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--border-light);
-}
-
-.stage-process__title {
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: var(--text-secondary);
-}
-
-.stage-process__live {
-  font-size: 10px;
-  color: var(--text-muted);
-}
-
-.stage-process__live--on {
-  color: var(--accent, #3d8bfd);
-}
-
-.stage-process__clear {
-  margin-left: auto;
-  padding: 0 6px;
-  border: none;
-  background: transparent;
-  font-size: 10px;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-
-.stage-process__clear:hover {
-  color: var(--text-primary);
-}
-
-.stage-process__feed {
-  flex: 1;
-  overflow-y: auto;
-  padding: 6px 10px 10px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 10.5px;
-  line-height: 1.45;
-}
-
-.stage-process__empty {
-  margin: 8px 2px;
-  color: var(--text-muted);
-  font-family: inherit;
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-.stage-process__row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 6px;
-  padding: 2px 0;
-  color: var(--text-secondary);
-  border-bottom: 1px solid transparent;
-}
-
-.stage-process__row--warn {
-  color: #c48a2a;
-}
-
-.stage-process__row--error {
-  color: #d64545;
-}
-
-.stage-process__time {
-  flex-shrink: 0;
-  color: var(--text-muted);
-  opacity: 0.85;
-}
-
-.stage-process__phase {
-  flex-shrink: 0;
-  padding: 0 4px;
-  border-radius: 3px;
-  background: rgba(var(--accent-rgb), 0.12);
-  color: var(--accent, #3d8bfd);
-  font-size: 10px;
-}
-
-.stage-process__row--warn .stage-process__phase {
-  background: rgba(196, 138, 42, 0.15);
-  color: #c48a2a;
-}
-
-.stage-process__row--error .stage-process__phase {
-  background: rgba(214, 69, 69, 0.15);
-  color: #d64545;
-}
-
-.stage-process__agent {
-  flex-shrink: 0;
-  color: var(--text-primary);
-  font-weight: 600;
-}
-
-.stage-process__text {
-  flex: 1 1 120px;
-  min-width: 0;
-  word-break: break-word;
-}
 
 .free-chat-stage--lights-off {
   border-left-color: #000;

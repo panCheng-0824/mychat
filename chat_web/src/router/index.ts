@@ -51,6 +51,18 @@ const router = createRouter({
       meta: { requiresAuth: true },
     },
     {
+      path: '/voice',
+      name: 'Voice',
+      component: () => import('../views/RealtimeVoiceView.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
+      path: '/music',
+      name: 'Music',
+      component: () => import('../views/MusicView.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
       path: '/digital-humans',
       name: 'DigitalHumans',
       component: () => import('../views/DigitalHumanManagerView.vue'),

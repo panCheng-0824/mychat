@@ -53,7 +53,7 @@ async function handleRegister() {
               class="auth-card__char"
               :style="{ animationDelay: (0.3 + i * 0.06) + 's' }">{{ char }}</span>
       </h1>
-      <p class="auth-card__subtitle">加入智能聊天群</p>
+      <p class="auth-card__subtitle">加入潼潼的工作室</p>
       <form @submit.prevent="handleRegister">
         <div class="field"><input v-model="username" placeholder="用户名" required autofocus autocomplete="username" /></div>
         <div class="field"><input v-model="password" type="password" placeholder="密码（至少3位）" required autocomplete="new-password" /></div>

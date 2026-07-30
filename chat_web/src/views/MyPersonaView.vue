@@ -247,7 +247,7 @@ async function handleUpload(e: Event) {
   const file = (e.target as HTMLInputElement).files?.[0];
   if (!file) return;
   if (!file.type.startsWith('image/')) return toast.error('请选择图片文件');
-  if (file.size > 2 * 1024 * 1024) return toast.error('图片不能超过 2MB');
+  if (file.size > 10 * 1024 * 1024) return toast.error('图片不能超过 10MB');
   avatarUploading.value = true;
   try {
     form.avatar = await uploadAvatar(file);

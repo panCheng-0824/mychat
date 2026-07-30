@@ -266,32 +266,6 @@ export const useChatStore = defineStore('chat', () => {
     ttsPendingAgents.value.delete(agentName);
   }
 
-  /** LiteAvatar 同步模式：LLM 已完成，等待 TTS */
-  function markTtsPending(agentName: string) {
-    streamingAgents.value.add(agentName);
-    ttsPendingAgents.value.add(agentName);
-    streamBuffers.value.delete(agentName);
-  }
-
-  /** LiteAvatar 同步模式：TTS 完成，一次性显示全文 */
-  function applySyncReply(agentName: string, content: string, round: number, chatMessageId = '') {
-    ttsPendingAgents.value.delete(agentName);
-    streamBuffers.value.delete(agentName);
-    streamingAgents.value.delete(agentName);
-    markStageVoicing(agentName, content);
-    if (content.trim()) {
-      addMessage({
-        id: generateMessageId(),
-        senderType: 'AGENT',
-        senderName: agentName,
-        content,
-        round,
-        chatMessageId,
-        createdAt: new Date().toISOString(),
-      });
-    }
-  }
-
   /** FP17：追加沉默语料消息 */
   function appendSilence(agentName: string, content: string) {
     silenceMessages.value.push(`[${agentName}] ${content}`);
@@ -501,8 +475,6 @@ export const useChatStore = defineStore('chat', () => {
     refreshLatestMessages,
     addMessage,
     appendChunk,
-    markTtsPending,
-    applySyncReply,
     markStageVoicing,
     clearStageVoicing,
     updateChunkSeq,

@@ -532,7 +532,6 @@ async function handleCreate() {
   flex: 1;
   min-height: 0;
   width: 100%;
-  padding: 0;
   overflow: hidden;
   box-sizing: border-box;
   animation: fadeInUp 0.4s var(--ease-out) both;
@@ -1198,7 +1197,6 @@ async function handleCreate() {
   padding: 16px 0 24px;
   border-top: 1px solid var(--border);
   flex-shrink: 0;
-  background: var(--bg-deep);
 }
 .action-bar__spacer { flex: 1; }
 

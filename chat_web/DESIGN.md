@@ -1,4 +1,4 @@
-# DESIGN.md — 智能聊天群 L3 沉浸体验
+# DESIGN.md — 潼潼的工作室 L3 沉浸体验
 
 > 光谱 Spectrum v2 · 色彩即语言，模式即氛围，动效即叙事。
 > 版本: L3 沉浸体验 | 更新时间: 2026-06-20
@@ -223,7 +223,7 @@ requestAnimationFrame(raf)
 
 | # | 类别 | 落点 | 动效 | 来源 |
 |---|------|------|------|------|
-| 1 | **Text — Hero H1** | 登录页「智能聊天群」| SplitText stagger 逐字入场 (GSAP) | vue-bits SplitText |
+| 1 | **Text — Hero H1** | 登录页「潼潼的工作室」| SplitText stagger 逐字入场 (GSAP) | vue-bits SplitText |
 | 2 | **Text — Section H2** | 角色管理页 / 模型配置页标题 | ScrollFloat 上浮入场 | vue-bits ScrollFloat |
 | 3 | **Text — Body/Label** | AI 流式消息 | TextType 打字机 + 光标闪烁 | vue-bits TextType |
 | 4 | **Animation — 元素级** | 发送按钮 / 主按钮 | Magnet 磁吸 + ClickSpark 点击粒子 | vue-bits Magnet + ClickSpark |
