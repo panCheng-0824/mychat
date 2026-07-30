@@ -225,6 +225,15 @@ public class ScraplingController {
         return ApiResponse.success("登录配置", Map.of("profile", profile));
     }
 
+    @PostMapping("/login-profiles/{profileId}/probe")
+    public ApiResponse<Map<String, Object>> probeLoginProfile(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @PathVariable String profileId) {
+        String username = authSupport.requireUsername(authorization);
+        Map<String, Object> profile = scrapeLoginProfileService.probeProfile(username, profileId);
+        return ApiResponse.success("登录态探活完成", Map.of("profile", profile));
+    }
+
     @PostMapping("/login-profiles/upsert")
     public ApiResponse<Map<String, Object>> upsertLoginProfile(
             @RequestHeader(value = "Authorization", required = false) String authorization,

@@ -1,7 +1,12 @@
-# 本地开发 Profile：应用在 IDE/终端运行，连接本机 Redis
+# 本地开发 Profile：应用在 IDE/终端运行，连接本机 Redis + PostgreSQL
 # 启动：mvn spring-boot:run -Dspring-boot.run.profiles=local
 # 或在 IDE 中设置 Active profiles = local
 spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/mychat
+    username: root
+    password: pc0824tq
+    driver-class-name: org.postgresql.Driver
   data:
     redis:
       host: localhost

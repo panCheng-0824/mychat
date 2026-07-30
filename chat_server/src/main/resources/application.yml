@@ -9,15 +9,19 @@ server:
 # Spring 数据源与 Redis 配置
 spring:
   datasource:
-    # SQLite 数据库文件路径
-    # 本地开发: ./data/chat_server.db（相对于项目根目录）
-    # Docker 部署: jdbc:sqlite:/data/chat_server.db（容器内挂载卷路径）
-    url: jdbc:sqlite:./data/chat_server.db
-    driver-class-name: org.sqlite.JDBC
+    # PostgreSQL（库 mychat 需已创建；建表脚本见 db/postgres/schema.sql）
+    url: jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5432}/${POSTGRES_DB:mychat}
+    username: ${POSTGRES_USER:root}
+    password: ${POSTGRES_PASSWORD:pc0824tq}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 5000
   servlet:
     multipart:
-      max-file-size: 2MB
-      max-request-size: 2MB
+      max-file-size: 100MB
+      max-request-size: 100MB
   data:
     redis:
       host: ${REDIS_HOST:localhost}
@@ -57,15 +61,22 @@ minio:
   bucket: ${MINIO_BUCKET:mychat-files}
   avatar-prefix: avatars/
 
-# 数字人 LiteAvatar 资源目录 + OpenAvatarChat 控制面
+# 数字人 LiteAvatar 资源目录 + OpenAvatarChat 控制面 + LiveAct
 digital-human:
-  resource-base-path: ${DIGITAL_HUMAN_RESOURCE_PATH:../virtual_streamer/OpenAvatarChat/resource/avatar/liteavatar}
+  resource-base-path: ${DIGITAL_HUMAN_RESOURCE_PATH:../OpenAvatarChat/resource/avatar/liteavatar}
   # 本地无证书时用 http；OAC 启用 ssl_certs 时改为 https://localhost:8282
   oac-base-url: ${OAC_BASE_URL:http://localhost:8282}
   oac-verify-ssl: ${OAC_VERIFY_SSL:false}
   oac-connect-timeout-ms: 5000
   oac-read-timeout-ms: ${OAC_READ_TIMEOUT_MS:60000}
+  # 上线会触发 LiteAvatar 切形象，旧版 OAC 常需 30~120s
+  oac-online-timeout-ms: ${OAC_ONLINE_TIMEOUT_MS:180000}
   oac-health-timeout-ms: 5000
+  # LiveAct (SoulX-LiveAct) GPU 视频生成服务（API 地址由每张数字人卡片的 avatar_name 配置）
+  liveact-connect-timeout-ms: 5000
+  liveact-submit-timeout-ms: ${LIVEACT_SUBMIT_TIMEOUT_MS:60000}
+  liveact-status-timeout-ms: 10000
+  liveact-default-fps: 20
 
 # 聊天增强：chat_agent → chat_server 内部回调令牌（空=开发模式不校验）
 enhance:

@@ -1,0 +1,13 @@
+package com.chatsystem.function;
+
+/**
+ * 三参数消费者函数式接口，用于 TTS 流式回调。
+ *
+ * @param <T> 第一个参数类型
+ * @param <U> 第二个参数类型
+ * @param <V> 第三个参数类型
+ */
+@FunctionalInterface
+public interface TriConsumer<T, U, V> {
+    void accept(T t, U u, V v);
+}

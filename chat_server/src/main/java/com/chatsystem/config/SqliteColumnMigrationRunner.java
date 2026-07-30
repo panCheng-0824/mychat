@@ -8,13 +8,11 @@ import org.springframework.core.annotation.Order;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
-import java.util.List;
-import java.util.Map;
+import javax.sql.DataSource;
 
 /**
- * SQLite 幂等列迁移 —— 避免 migration.sql 里 ALTER 在列已存在时刷 duplicate column 堆栈。
- *
- * <p>CREATE TABLE IF NOT EXISTS 不会给旧表补列，因此仍需运行时检测。
+ * 历史 SQLite 列迁移（仅 SQLite 生效）。
+ * PostgreSQL 建表已由 {@code db/postgres/schema.sql} 完整覆盖，此处跳过。
  */
 @Component
 @Order(1)
@@ -23,15 +21,30 @@ public class SqliteColumnMigrationRunner implements ApplicationRunner {
     private static final Logger log = LoggerFactory.getLogger(SqliteColumnMigrationRunner.class);
 
     private final JdbcTemplate jdbcTemplate;
+    private final DataSource dataSource;
 
-    public SqliteColumnMigrationRunner(JdbcTemplate jdbcTemplate) {
+    public SqliteColumnMigrationRunner(JdbcTemplate jdbcTemplate, DataSource dataSource) {
         this.jdbcTemplate = jdbcTemplate;
+        this.dataSource = dataSource;
     }
 
     @Override
     public void run(ApplicationArguments args) {
+        if (!isSqlite()) {
+            log.info("当前数据源非 SQLite，跳过 SqliteColumnMigrationRunner");
+            return;
+        }
         ensureColumn("groups", "chat_type", "TEXT NOT NULL DEFAULT 'group'");
         migrateFreeChatToPrivate();
+    }
+
+    private boolean isSqlite() {
+        try (var conn = dataSource.getConnection()) {
+            String product = conn.getMetaData().getDatabaseProductName();
+            return product != null && product.toLowerCase().contains("sqlite");
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private void ensureColumn(String table, String column, String columnDef) {
@@ -46,20 +59,19 @@ public class SqliteColumnMigrationRunner implements ApplicationRunner {
     }
 
     private boolean columnExists(String table, String column) {
-        List<Map<String, Object>> cols = jdbcTemplate.queryForList(
-                "PRAGMA table_info(" + table + ")");
-        for (Map<String, Object> col : cols) {
-            Object name = col.get("name");
-            if (name != null && column.equalsIgnoreCase(name.toString())) {
-                return true;
-            }
-        }
-        return false;
+        return Boolean.TRUE.equals(jdbcTemplate.query(
+                "PRAGMA table_info(" + table + ")",
+                rs -> {
+                    while (rs.next()) {
+                        String name = rs.getString("name");
+                        if (column.equalsIgnoreCase(name)) {
+                            return true;
+                        }
+                    }
+                    return false;
+                }));
     }
 
-    /**
-     * 兼容：历史「自由对话」且仅 1 个成员的会话标为 private。
-     */
     private void migrateFreeChatToPrivate() {
         if (!columnExists("groups", "chat_type")) {
             return;

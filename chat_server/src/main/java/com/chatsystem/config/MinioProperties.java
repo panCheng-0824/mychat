@@ -27,4 +27,16 @@ public class MinioProperties {
 
     /** 头像对象前缀 */
     private String avatarPrefix = "avatars/";
+
+    /** TTS 克隆参考音频前缀 */
+    private String ttsVoicePrefix = "tts-voices/";
+
+    /** 主题背景音乐前缀 */
+    private String themeMusicPrefix = "theme-music/";
+
+    /** 音乐封面图前缀 */
+    private String musicCoverPrefix = "music-covers/";
+
+    /** LiveAct 生成文件前缀（ts / m3u8 / mp4） */
+    private String liveactPrefix = "liveact/";
 }

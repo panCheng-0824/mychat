@@ -2,6 +2,7 @@ package com.chatsystem.service;
 
 import com.chatsystem.model.Summary;
 import com.chatsystem.model.ModelConfig;
+import com.chatsystem.model.TtsVoice;
 import com.chatsystem.repository.ModelConfigRepository;
 import com.chatsystem.repository.SummaryRepository;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -41,15 +42,18 @@ public class ContextBuilder {
     private final SummaryRepository summaryRepository;
     private final RedisService redisService;
     private final ModelConfigRepository modelConfigRepository;
+    private final TtsVoiceService ttsVoiceService;
 
     public ContextBuilder(JdbcTemplate jdbcTemplate,
                           SummaryRepository summaryRepository,
                           RedisService redisService,
-                          ModelConfigRepository modelConfigRepository) {
+                          ModelConfigRepository modelConfigRepository,
+                          TtsVoiceService ttsVoiceService) {
         this.jdbcTemplate = jdbcTemplate;
         this.summaryRepository = summaryRepository;
         this.redisService = redisService;
         this.modelConfigRepository = modelConfigRepository;
+        this.ttsVoiceService = ttsVoiceService;
     }
 
     /**
@@ -152,6 +156,9 @@ public class ContextBuilder {
         }
         context.put("history_messages_merged", mergedHistory);
         context.put("summary_context", summaryContext);
+
+        // TTS 格式约束已由 chat_agent _rewrite_for_tts 节点统一处理，不再注入到 prompt
+        // context.put("tts_format_requirement", ...);
 
         if (log.isDebugEnabled()) {
             try {
@@ -357,7 +364,9 @@ public class ContextBuilder {
             String sql = "SELECT a.name, a.system_prompt, a.tags, " +
                     "a.nickname, a.gender, a.personality, a.hobbies, a.birth_date, a.avatar, " +
                     "a.model_config_id, a.asr_model_config_id, a.tts_model_config_id, a.tts_speaker, " +
-                    "a.avatar_engine, a.digital_human_id, dh.avatar_name AS liteavatar_name " +
+                    "a.avatar_engine, a.digital_human_id, dh.avatar_name AS liteavatar_name, " +
+                    "dh.preview_url AS dh_preview_url, " +
+                    "dh.liveact_play_threshold AS dh_liveact_play_threshold " +
                     "FROM group_members gm " +
                     "JOIN agents a ON gm.agent_id = a.id " +
                     "LEFT JOIN digital_humans dh ON dh.id = a.digital_human_id " +
@@ -396,6 +405,7 @@ public class ContextBuilder {
                 if (!agentTtsSpeaker.isEmpty()) {
                     agent.put("tts_speaker", agentTtsSpeaker);
                 }
+                attachTtsClone(agent, row.get("tts_model_config_id"), agentTtsSpeaker);
 
                 String avatarEngine = row.get("avatar_engine") != null ? row.get("avatar_engine").toString().trim() : "live2d";
                 if (avatarEngine.isEmpty()) avatarEngine = "live2d";
@@ -403,6 +413,16 @@ public class ContextBuilder {
                 String digitalHumanId = row.get("digital_human_id") != null ? row.get("digital_human_id").toString().trim() : "";
                 if (!digitalHumanId.isEmpty()) {
                     agent.put("digital_human_id", digitalHumanId);
+                }
+                // LiveAct 数字人预览图（传给 Python 用于 start-stream）
+                Object dhPreviewUrl = row.get("dh_preview_url");
+                if (dhPreviewUrl != null && !dhPreviewUrl.toString().isBlank()) {
+                    agent.put("preview_url", dhPreviewUrl.toString().trim());
+                }
+                Object dhPlayThreshold = row.get("dh_liveact_play_threshold");
+                if (dhPlayThreshold != null) {
+                    int threshold = ((Number) dhPlayThreshold).intValue();
+                    agent.put("liveact_play_threshold", threshold);
                 }
                 Object liteavatarName = row.get("liteavatar_name");
                 if (liteavatarName != null && !liteavatarName.toString().isBlank()) {
@@ -443,12 +463,57 @@ public class ContextBuilder {
                     if (!agent.containsKey("tts_speaker") && !modelSpeaker.isEmpty()) {
                         agent.put("tts_speaker", modelSpeaker);
                     }
+                    // ★ 新增：TTS 模式 / 指令 / 语言
+                    String ttsMode = mc.getTtsMode() != null ? mc.getTtsMode().trim().toLowerCase() : "clone";
+                    agent.put("tts_mode", ttsMode);
+                    String ttsInstruct = mc.getTtsInstruct() != null ? mc.getTtsInstruct().trim() : "";
+                    if (!ttsInstruct.isEmpty()) {
+                        agent.put("tts_instruct", ttsInstruct);
+                    }
+                    String ttsLanguage = mc.getTtsLanguage() != null ? mc.getTtsLanguage().trim() : "";
+                    if (!ttsLanguage.isEmpty() && !"auto".equalsIgnoreCase(ttsLanguage)) {
+                        agent.put("tts_language", ttsLanguage);
+                    }
                 }
                 log.debug("角色 {} 绑定 {} 模型: provider={}, model={}",
                         agent.get("name"), prefix, mc.getProvider(), mc.getModel());
             }
         } catch (Exception e) {
             log.warn("读取角色 {} 的 {} 模型配置失败: {}", agent.get("name"), prefix, e.getMessage());
+        }
+    }
+
+    /** 附加克隆音色 URL / 文稿，供 chat_agent 合成时拉取。
+     *  preset 模式下不加载克隆音色（CustomVoice 用内置 speaker）。 */
+    private void attachTtsClone(Map<String, Object> agent, Object modelConfigIdObj, String preferredSpeaker) {
+        if (modelConfigIdObj == null) {
+            return;
+        }
+        try {
+            Long modelConfigId = ((Number) modelConfigIdObj).longValue();
+            // preset 模式跳过克隆
+            String ttsMode = agent.get("tts_mode") != null ? agent.get("tts_mode").toString() : "clone";
+            if ("preset".equals(ttsMode)) {
+                return;
+            }
+            String speaker = preferredSpeaker;
+            if (speaker == null || speaker.isBlank()) {
+                Object existing = agent.get("tts_speaker");
+                speaker = existing != null ? existing.toString() : "";
+            }
+            Optional<TtsVoice> voiceOpt = ttsVoiceService.resolveCloneVoice(modelConfigId, speaker);
+            if (voiceOpt.isEmpty()) {
+                return;
+            }
+            TtsVoice voice = voiceOpt.get();
+            agent.put("tts_ref_audio_url", voice.getRefAudioUrl());
+            agent.put("tts_ref_text", voice.getRefText());
+            if (!agent.containsKey("tts_speaker") || agent.get("tts_speaker") == null
+                    || agent.get("tts_speaker").toString().isBlank()) {
+                agent.put("tts_speaker", voice.getName());
+            }
+        } catch (Exception e) {
+            log.warn("读取角色 {} 的 TTS 克隆音色失败: {}", agent.get("name"), e.getMessage());
         }
     }
 }

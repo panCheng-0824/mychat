@@ -3,7 +3,7 @@
 # 自动下载并使用指定版本的 Maven
 
 MVNW_VER=3.3.2
-BASE_DIR="$(cd "$(dirname "$0")/../.."; pwd)"
+BASE_DIR="$(cd "$(dirname "$0")"; pwd)"
 MAVEN_USER_HOME="${MAVEN_USER_HOME:-$HOME/.m2}"
 PROPS="$BASE_DIR/.mvn/wrapper/maven-wrapper.properties"
 

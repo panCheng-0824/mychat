@@ -12,7 +12,6 @@ import org.springframework.stereotype.Repository;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.List;
 import java.util.Optional;
 
@@ -42,6 +41,9 @@ public class ModelConfigRepository {
         c.setModelType(rs.getString("model_type"));
         c.setTtsSpeakerOptions(getColumnStringSafe(rs, "tts_speaker_options"));
         c.setTtsSpeaker(getColumnStringSafe(rs, "tts_speaker"));
+        c.setTtsMode(getColumnStringSafe(rs, "tts_mode"));
+        c.setTtsInstruct(getColumnStringSafe(rs, "tts_instruct"));
+        c.setTtsLanguage(getColumnStringSafe(rs, "tts_language"));
         c.setCreatedAt(rs.getString("created_at"));
         return c;
     };
@@ -56,11 +58,11 @@ public class ModelConfigRepository {
     }
 
     public int insert(ModelConfig config) {
-        String sql = "INSERT INTO model_configs (session_id, name, provider, model, base_url, api_key, model_type, tts_speaker_options, tts_speaker, is_default, created_at) "
-                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+        String sql = "INSERT INTO model_configs (session_id, name, provider, model, base_url, api_key, model_type, tts_speaker_options, tts_speaker, tts_mode, tts_instruct, tts_language, is_default, created_at) "
+                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         KeyHolder keyHolder = new GeneratedKeyHolder();
         jdbcTemplate.update(connection -> {
-            PreparedStatement ps = connection.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS);
+            PreparedStatement ps = connection.prepareStatement(sql, new String[]{"id"});
             ps.setString(1, "");
             ps.setString(2, config.getName());
             ps.setString(3, config.getProvider());
@@ -70,8 +72,11 @@ public class ModelConfigRepository {
             ps.setString(7, config.getModelType() != null ? config.getModelType() : "text");
             ps.setString(8, config.getTtsSpeakerOptions() != null ? config.getTtsSpeakerOptions() : "");
             ps.setString(9, config.getTtsSpeaker() != null ? config.getTtsSpeaker() : "");
-            ps.setInt(10, config.getIsDefault() != null ? config.getIsDefault() : 0);
-            ps.setString(11, config.getCreatedAt());
+            ps.setString(10, config.getTtsMode() != null ? config.getTtsMode() : "clone");
+            ps.setString(11, config.getTtsInstruct() != null ? config.getTtsInstruct() : "");
+            ps.setString(12, config.getTtsLanguage() != null ? config.getTtsLanguage() : "Auto");
+            ps.setInt(13, config.getIsDefault() != null ? config.getIsDefault() : 0);
+            ps.setString(14, config.getCreatedAt());
             return ps;
         }, keyHolder);
         if (keyHolder.getKey() != null) {
@@ -102,12 +107,15 @@ public class ModelConfigRepository {
 
     public int update(ModelConfig config) {
         return jdbcTemplate.update(
-                "UPDATE model_configs SET name=?, provider=?, model=?, base_url=?, api_key=?, model_type=?, tts_speaker_options=?, tts_speaker=?, is_default=? WHERE id=?",
+                "UPDATE model_configs SET name=?, provider=?, model=?, base_url=?, api_key=?, model_type=?, tts_speaker_options=?, tts_speaker=?, tts_mode=?, tts_instruct=?, tts_language=?, is_default=? WHERE id=?",
                 config.getName(), config.getProvider(), config.getModel(),
                 config.getBaseUrl(), config.getApiKey(),
                 config.getModelType() != null ? config.getModelType() : "text",
                 config.getTtsSpeakerOptions() != null ? config.getTtsSpeakerOptions() : "",
                 config.getTtsSpeaker() != null ? config.getTtsSpeaker() : "",
+                config.getTtsMode() != null ? config.getTtsMode() : "clone",
+                config.getTtsInstruct() != null ? config.getTtsInstruct() : "",
+                config.getTtsLanguage() != null ? config.getTtsLanguage() : "Auto",
                 config.getIsDefault() != null ? config.getIsDefault() : 0,
                 config.getId());
     }

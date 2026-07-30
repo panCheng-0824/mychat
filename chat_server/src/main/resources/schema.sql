@@ -110,8 +110,24 @@ CREATE TABLE IF NOT EXISTS model_configs (
     model_type      TEXT    DEFAULT 'text',
     tts_speaker_options TEXT DEFAULT '',
     tts_speaker         TEXT DEFAULT '',
+    tts_mode            TEXT DEFAULT 'clone',
+    tts_instruct        TEXT DEFAULT '',
+    tts_language        TEXT DEFAULT 'Auto',
     is_default      INTEGER DEFAULT 0,
     created_at      TEXT    NOT NULL
+);
+
+-- ------------------------------------------------------------
+-- 表6b: tts_voices · TTS 克隆音色
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS tts_voices (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    model_config_id     INTEGER NOT NULL,
+    name                TEXT    NOT NULL,
+    ref_audio_url       TEXT    NOT NULL,
+    ref_text            TEXT    NOT NULL DEFAULT '',
+    created_at          TEXT    NOT NULL,
+    UNIQUE (model_config_id, name)
 );
 
 -- ------------------------------------------------------------
@@ -254,8 +270,64 @@ CREATE TABLE IF NOT EXISTS digital_humans (
     last_online_at      TEXT    DEFAULT '',
     last_used_at        TEXT    DEFAULT '',
 
-    UNIQUE(username, code),
-    UNIQUE(username, avatar_name)
+    UNIQUE(username, code)
 );
 
 CREATE INDEX IF NOT EXISTS idx_digital_humans_user ON digital_humans(username, enabled, online);
+
+-- ------------------------------------------------------------
+-- 表15: liveact_generation_records · LiveAct 生成记录（存 MinIO）
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS liveact_generation_records (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    username        TEXT    NOT NULL,
+    dh_id           TEXT    NOT NULL,
+    task_id         TEXT    NOT NULL,
+    record_name     TEXT    NOT NULL DEFAULT '',
+    audio_url       TEXT    DEFAULT '',
+    image_url       TEXT    DEFAULT '',
+    m3u8_url        TEXT    NOT NULL,
+    ts_urls         TEXT    NOT NULL DEFAULT '[]',
+    mp4_url         TEXT    DEFAULT '',
+    duration_sec    REAL    DEFAULT 0,
+    chunk_count     INTEGER DEFAULT 0,
+    fps             INTEGER DEFAULT 25,
+    created_at      TEXT    NOT NULL,
+    updated_at      TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_lagr_dh ON liveact_generation_records(dh_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_lagr_user ON liveact_generation_records(username);
+
+-- ------------------------------------------------------------
+-- 表16: theme_musics · 主题背景音乐（已废弃，由 user_musics 替代）
+-- ------------------------------------------------------------
+-- CREATE TABLE IF NOT EXISTS theme_musics (
+--     username        TEXT    NOT NULL,
+--     theme_name      TEXT    NOT NULL,
+--     music_name      TEXT    NOT NULL,
+--     music_url       TEXT    NOT NULL,
+--     created_at      TEXT    NOT NULL,
+--     updated_at      TEXT    NOT NULL,
+--     PRIMARY KEY (username, theme_name)
+-- );
+
+-- ------------------------------------------------------------
+-- 表16: user_musics · 用户音乐库（独立于主题）
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS user_musics (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    username        TEXT    NOT NULL,
+    music_name      TEXT    NOT NULL,
+    artist          TEXT    NOT NULL DEFAULT '',
+    music_url       TEXT    NOT NULL,
+    lyrics          TEXT    NOT NULL DEFAULT '',
+    cover_url       TEXT    NOT NULL DEFAULT '',
+    source_uid      TEXT    NOT NULL DEFAULT '',
+    is_background   INTEGER NOT NULL DEFAULT 0,
+    sort_order      INTEGER NOT NULL DEFAULT 0,
+    play_mode       TEXT    NOT NULL DEFAULT 'list',
+    created_at      TEXT    NOT NULL,
+    updated_at      TEXT    NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_musics_user ON user_musics(username, sort_order);

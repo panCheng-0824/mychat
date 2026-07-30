@@ -79,9 +79,16 @@ public class ModelConnectivityService {
      */
     public ModelTestResult testConnection(String provider, String model, String baseUrl, String apiKey,
                                           String modelType, String testInput, String voice, String audioBase64) {
+        return testConnection(provider, model, baseUrl, apiKey, modelType, testInput, voice, audioBase64, null, null);
+    }
+
+    public ModelTestResult testConnection(String provider, String model, String baseUrl, String apiKey,
+                                          String modelType, String testInput, String voice, String audioBase64,
+                                          String refAudioBase64, String refText) {
         long start = System.currentTimeMillis();
         String normalizedProvider = provider == null ? "" : provider.trim().toLowerCase();
         String normalizedType = (modelType == null || modelType.isBlank()) ? "text" : modelType.trim().toLowerCase();
+        boolean hasClone = refAudioBase64 != null && !refAudioBase64.isBlank();
 
         if (model == null || model.isBlank()) {
             return fail(start, "模型名称不能为空", null);
@@ -101,15 +108,18 @@ public class ModelConnectivityService {
         if (!"text".equals(normalizedType) && "anthropic".equals(normalizedProvider)) {
             return fail(start, "Anthropic 暂不支持 " + normalizedType + " 类型的连通性测试", null);
         }
-        if ("tts".equals(normalizedType) && (voice == null || voice.isBlank())) {
-            return fail(start, "TTS 测试需指定 Speaker / Voice（如 serena、vivian）", null);
+        if ("tts".equals(normalizedType) && !hasClone && (voice == null || voice.isBlank())) {
+            return fail(start, "TTS 测试需指定 Speaker / Voice，或提供克隆参考音频", null);
+        }
+        if (hasClone && (refText == null || refText.isBlank())) {
+            return fail(start, "提供 ref_audio 时必须同时提供 ref_text（参考音频逐字稿）", null);
         }
 
         try {
             String endpoint = resolveEndpoint(normalizedProvider, baseUrl.trim(), normalizedType);
             String effectiveInput = normalizeTestInput(normalizedType, testInput);
             HttpRequest request = buildRequest(normalizedProvider, normalizedType, endpoint, apiKey.trim(),
-                    model.trim(), effectiveInput, voice, audioBase64);
+                    model.trim(), effectiveInput, voice, audioBase64, refAudioBase64, refText);
 
             log.info("开始测试模型连通性: provider={}, type={}, model={}, endpoint={}",
                     normalizedProvider, normalizedType, model, endpoint);
@@ -180,7 +190,8 @@ public class ModelConnectivityService {
     }
 
     private HttpRequest buildRequest(String provider, String modelType, String endpoint, String apiKey, String model,
-                                     String testInput, String voice, String audioBase64)
+                                     String testInput, String voice, String audioBase64,
+                                     String refAudioBase64, String refText)
             throws Exception {
         // ASR 走 multipart/form-data（需携带音频文件）
         if ("asr".equals(modelType)) {
@@ -197,7 +208,7 @@ public class ModelConnectivityService {
 
         // 其余类型走 JSON
         Duration readTimeout = "tts".equals(modelType) ? ASR_TTS_READ_TIMEOUT : READ_TIMEOUT;
-        String body = buildJsonBody(model, modelType, testInput, voice);
+        String body = buildJsonBody(model, modelType, testInput, voice, refAudioBase64, refText);
         HttpRequest.Builder builder = HttpRequest.newBuilder()
                 .uri(URI.create(endpoint))
                 .timeout(readTimeout)
@@ -214,7 +225,8 @@ public class ModelConnectivityService {
     }
 
     /** 按模型类型构造最小 JSON 请求体 */
-    private String buildJsonBody(String model, String modelType, String testInput, String voice) throws Exception {
+    private String buildJsonBody(String model, String modelType, String testInput, String voice,
+                                 String refAudioBase64, String refText) throws Exception {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", model);
         switch (modelType) {
@@ -222,11 +234,17 @@ public class ModelConnectivityService {
                 body.put("input", testInput);
                 break;
             case "tts": {
-                String speaker = voice.trim();
                 body.put("input", testInput);
                 body.put("text", testInput); // 部分网关用 text
-                body.put("voice", speaker);
-                body.put("speaker", speaker);
+                if (voice != null && !voice.isBlank()) {
+                    String speaker = voice.trim();
+                    body.put("voice", speaker);
+                    body.put("speaker", speaker);
+                }
+                if (refAudioBase64 != null && !refAudioBase64.isBlank()) {
+                    body.put("ref_audio", stripDataUrlBase64(refAudioBase64.trim()));
+                    body.put("ref_text", refText != null ? refText.trim() : "");
+                }
                 // 明确要带容器的音频（wav 兼容性最好），避免默认 PCM 导致浏览器无法播放
                 body.put("response_format", "wav");
                 break;
@@ -721,7 +739,7 @@ public class ModelConnectivityService {
             if (!(item instanceof Map<?, ?> map)) {
                 if (item != null) {
                     String s = item.toString().trim();
-                    if (!s.isEmpty()) {
+                    if (!s.isEmpty() && !isSilenceToken(s)) {
                         sb.append(s);
                     }
                 }
@@ -732,11 +750,24 @@ public class ModelConnectivityService {
                 continue;
             }
             String part = content.toString().trim();
-            if (!part.isEmpty()) {
+            if (!part.isEmpty() && !isSilenceToken(part)) {
                 sb.append(part);
             }
         }
         return sb.toString();
+    }
+
+    /** 过滤 ASR 模型返回的静音占位符（如 FunASR / SenseVoice 的 "silence" 片段） */
+    private static boolean isSilenceToken(String text) {
+        if (text == null || text.isBlank()) return false;
+        String t = text.trim();
+        return t.equalsIgnoreCase("silence")
+            || t.equalsIgnoreCase("<silence>")
+            || t.equalsIgnoreCase("[silence]")
+            || t.equalsIgnoreCase("(silence)")
+            || t.equalsIgnoreCase("<unk>")
+            || t.equals("[noise]")
+            || t.equalsIgnoreCase("<noise>");
     }
 
     /** 语音识别：将音频转写为文本 */
@@ -750,12 +781,29 @@ public class ModelConnectivityService {
     /** 语音合成：将文本合成为音频 */
     public ModelTestResult synthesize(String provider, String model, String baseUrl, String apiKey,
                                     String text, String speaker) {
+        return synthesize(provider, model, baseUrl, apiKey, text, speaker, null, null);
+    }
+
+    /** 语音合成（可选克隆参考音） */
+    public ModelTestResult synthesize(String provider, String model, String baseUrl, String apiKey,
+                                      String text, String speaker, String refAudioBase64, String refText) {
         if (text == null || text.isBlank()) {
             throw new IllegalArgumentException("合成文本不能为空");
         }
-        if (speaker == null || speaker.isBlank()) {
+        boolean hasClone = refAudioBase64 != null && !refAudioBase64.isBlank();
+        if (!hasClone && (speaker == null || speaker.isBlank())) {
             throw new IllegalArgumentException("TTS Speaker 不能为空");
         }
-        return testConnection(provider, model, baseUrl, apiKey, "tts", text.trim(), speaker.trim(), null);
+        return testConnection(provider, model, baseUrl, apiKey, "tts", text.trim(),
+                speaker != null ? speaker.trim() : "", null, refAudioBase64, refText);
+    }
+
+    static String stripDataUrlBase64(String raw) {
+        if (raw == null) return "";
+        int comma = raw.indexOf(',');
+        if (raw.startsWith("data:") && comma > 0) {
+            return raw.substring(comma + 1);
+        }
+        return raw;
     }
 }

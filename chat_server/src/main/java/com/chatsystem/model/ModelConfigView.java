@@ -28,6 +28,12 @@ public class ModelConfigView {
     private String ttsSpeakerOptions;
     /** TTS 默认 Speaker */
     private String ttsSpeaker;
+    /** TTS 工作模式：clone / preset */
+    private String ttsMode;
+    /** TTS 风格指令（preset 模式） */
+    private String ttsInstruct;
+    /** TTS 语言（preset 模式） */
+    private String ttsLanguage;
     private String createdAt;
 
     public static ModelConfigView from(ModelConfig config) {
@@ -43,6 +49,9 @@ public class ModelConfigView {
         view.setModelType(config.getModelType() != null ? config.getModelType() : "text");
         view.setTtsSpeakerOptions(config.getTtsSpeakerOptions() != null ? config.getTtsSpeakerOptions() : "");
         view.setTtsSpeaker(config.getTtsSpeaker() != null ? config.getTtsSpeaker() : "");
+        view.setTtsMode(config.getTtsMode() != null ? config.getTtsMode() : "clone");
+        view.setTtsInstruct(config.getTtsInstruct() != null ? config.getTtsInstruct() : "");
+        view.setTtsLanguage(config.getTtsLanguage() != null ? config.getTtsLanguage() : "Auto");
         view.setCreatedAt(config.getCreatedAt());
         return view;
     }

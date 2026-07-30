@@ -39,6 +39,7 @@ public class DigitalHumanRepository {
         d.setEnableFastMode(rs.getInt("enable_fast_mode"));
         d.setDebug(rs.getInt("debug"));
         d.setSampleRate(rs.getInt("sample_rate"));
+        d.setLiveactPlayThreshold(rs.getInt("liveact_play_threshold"));
         d.setAutoDownload(rs.getInt("auto_download"));
         d.setCacheInMemory(rs.getInt("cache_in_memory"));
         d.setOnline(rs.getInt("online"));
@@ -98,17 +99,17 @@ public class DigitalHumanRepository {
                 INSERT INTO digital_humans (
                     id, username, code, name, description, preview_url, tags,
                     engine, avatar_name, provider, provider_repo,
-                    fps, use_gpu, enable_fast_mode, debug, sample_rate,
+                    fps, use_gpu, enable_fast_mode, debug, sample_rate, liveact_play_threshold,
                     auto_download, cache_in_memory, online, enabled,
                     agent_id, is_default, sort_order,
                     resource_status, cache_status, last_error,
                     created_at, updated_at, last_online_at, last_used_at
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 d.getId(), d.getUsername(), d.getCode(), d.getName(), d.getDescription(),
                 d.getPreviewUrl(), d.getTags(), d.getEngine(), d.getAvatarName(),
                 d.getProvider(), d.getProviderRepo(),
-                d.getFps(), d.getUseGpu(), d.getEnableFastMode(), d.getDebug(), d.getSampleRate(),
+                d.getFps(), d.getUseGpu(), d.getEnableFastMode(), d.getDebug(), d.getSampleRate(), d.getLiveactPlayThreshold(),
                 d.getAutoDownload(), d.getCacheInMemory(), d.getOnline(), d.getEnabled(),
                 d.getAgentId(), d.getIsDefault(), d.getSortOrder(),
                 d.getResourceStatus(), d.getCacheStatus(), d.getLastError(),
@@ -120,7 +121,7 @@ public class DigitalHumanRepository {
                 UPDATE digital_humans SET
                     code=?, name=?, description=?, preview_url=?, tags=?,
                     engine=?, avatar_name=?, provider=?, provider_repo=?,
-                    fps=?, use_gpu=?, enable_fast_mode=?, debug=?, sample_rate=?,
+                    fps=?, use_gpu=?, enable_fast_mode=?, debug=?, sample_rate=?, liveact_play_threshold=?,
                     auto_download=?, cache_in_memory=?, online=?, enabled=?,
                     agent_id=?, is_default=?, sort_order=?,
                     resource_status=?, cache_status=?, last_error=?,
@@ -129,7 +130,7 @@ public class DigitalHumanRepository {
                 """,
                 d.getCode(), d.getName(), d.getDescription(), d.getPreviewUrl(), d.getTags(),
                 d.getEngine(), d.getAvatarName(), d.getProvider(), d.getProviderRepo(),
-                d.getFps(), d.getUseGpu(), d.getEnableFastMode(), d.getDebug(), d.getSampleRate(),
+                d.getFps(), d.getUseGpu(), d.getEnableFastMode(), d.getDebug(), d.getSampleRate(), d.getLiveactPlayThreshold(),
                 d.getAutoDownload(), d.getCacheInMemory(), d.getOnline(), d.getEnabled(),
                 d.getAgentId(), d.getIsDefault(), d.getSortOrder(),
                 d.getResourceStatus(), d.getCacheStatus(), d.getLastError(),

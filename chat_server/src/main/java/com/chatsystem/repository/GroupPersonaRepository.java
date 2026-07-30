@@ -11,7 +11,6 @@ import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.stereotype.Repository;
 
 import java.sql.PreparedStatement;
-import java.sql.Statement;
 import java.util.List;
 
 /** 群内人设面具数据访问层 */
@@ -42,7 +41,7 @@ public class GroupPersonaRepository {
         String sql = "INSERT INTO group_personas (group_id, session_id, agent_id, avatar, nickname, personality, is_active, created_at) VALUES (?,?,?,?,?,?,?,?)";
         KeyHolder kh = new GeneratedKeyHolder();
         int rows = jdbc.update(con -> {
-            PreparedStatement ps = con.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS);
+            PreparedStatement ps = con.prepareStatement(sql, new String[]{"id"});
             ps.setString(1, p.getGroupId());
             ps.setString(2, p.getSessionId());
             ps.setObject(3, p.getAgentId());

@@ -96,6 +96,10 @@ public class ScraplingAgentClient {
         return post("/api/scrapling/auth/cancel", body);
     }
 
+    public Map<String, Object> authProbe(Map<String, Object> body) {
+        return post("/api/scrapling/auth/probe", body);
+    }
+
     public Map<String, Object> getXhsStatus() {
         return get("/api/scrapling/xhs/status");
     }

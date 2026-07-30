@@ -94,6 +94,9 @@ public class ModelConfigController {
         c.setModelType(getString(body, "model_type") != null ? getString(body, "model_type") : "text");
         c.setTtsSpeakerOptions(getString(body, "tts_speaker_options"));
         c.setTtsSpeaker(getString(body, "tts_speaker"));
+        c.setTtsMode(getString(body, "tts_mode"));
+        c.setTtsInstruct(getString(body, "tts_instruct"));
+        c.setTtsLanguage(getString(body, "tts_language"));
         return c;
     }
 

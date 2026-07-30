@@ -18,12 +18,11 @@
     <version>1.0.0-SNAPSHOT</version>
     <packaging>jar</packaging>
     <name>chat-server</name>
-    <description>智能聊天群 - 业务层服务（Spring Boot + SQLite）</description>
+    <description>智能聊天群 - 业务层服务（Spring Boot + PostgreSQL）</description>
 
     <!-- Java 版本 -->
     <properties>
         <java.version>17</java.version>
-        <sqlite-jdbc.version>3.49.1.0</sqlite-jdbc.version>
     </properties>
 
     <dependencies>
@@ -39,11 +38,11 @@
             <artifactId>spring-boot-starter-jdbc</artifactId>
         </dependency>
 
-        <!-- SQLite JDBC 驱动：轻量级嵌入式数据库，单文件持久化 -->
+        <!-- PostgreSQL JDBC 驱动 -->
         <dependency>
-            <groupId>org.xerial</groupId>
-            <artifactId>sqlite-jdbc</artifactId>
-            <version>${sqlite-jdbc.version}</version>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>runtime</scope>
         </dependency>
 
         <!-- Spring Boot Data Redis：Redis 客户端（会话缓存 + 流式缓冲 + 上下文热数据） -->
@@ -75,6 +74,15 @@
     </dependencies>
 
     <build>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+                <!-- data_sync 含密钥，仅本地手工导入，不打进 jar -->
+                <excludes>
+                    <exclude>db/postgres/data_sync.sql</exclude>
+                </excludes>
+            </resource>
+        </resources>
         <plugins>
             <!-- Spring Boot Maven 插件：打包可执行 jar -->
             <plugin>

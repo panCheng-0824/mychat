@@ -38,52 +38,54 @@ public class DemoSeedService {
     /** 若该用户尚无群聊，则写入演示数据（AI 角色全局只种一次） */
     @Transactional
     public boolean seedIfEmpty(String username) {
-        if (username == null || username.isBlank()) {
-            return false;
-        }
-        if (!groupRepository.findAll(username).isEmpty()) {
-            log.info("用户已有群聊，跳过种子: user={}", username);
-            return false;
-        }
-        log.info("开始写入演示数据: user={}", username);
-        String now = ZonedDateTime.now().toString();
-
-        List<Agent> aiList = ensureGlobalAiAgents(now);
-
-        Agent user1 = buildUser(username, now, "追星男孩阿杰", "阿杰", "男", "1998-05-20",
-                "热情开朗的娱乐迷，喜欢聊影视和时尚", "看电影,追星,摄影", 1);
-        Agent user2 = buildUser(username, now, "资深娱记小薇", "小薇", "女", "1995-08-15",
-                "理性专业的娱乐行业观察者", "采访,写作,旅行", 0);
-        agentRepository.insert(user1);
-        agentRepository.insert(user2);
-
-        Group g1 = new Group();
-        g1.setSessionId(username);
-        g1.setName("内娱女神茶话会");
-        g1.setTopic("娱乐圈八卦与护肤心得");
-        g1.setScenario("五位顶级女明星在一个私密下午茶聚会，轻松聊天，偶尔互相调侃");
-        g1.setGroupId(UUID.randomUUID().toString());
-        g1.setCreatedAt(now);
-        groupRepository.insert(g1);
-        for (int i = 0; i < Math.min(4, aiList.size()); i++) {
-            groupRepository.addMember(g1.getGroupId(), aiList.get(i).getId(), i == 0);
-        }
-        groupPersonaRepository.setActiveByAgentId(g1.getGroupId(), username, user1);
-
-        Group g2 = new Group();
-        g2.setSessionId(username);
-        g2.setName("与刘亦菲的对话");
-        g2.setTopic("自由对话");
-        g2.setChatType("private");
-        g2.setScenario("");
-        g2.setGroupId(UUID.randomUUID().toString());
-        g2.setCreatedAt(now);
-        groupRepository.insert(g2);
-        groupRepository.addMember(g2.getGroupId(), aiList.get(0).getId(), true);
-        groupPersonaRepository.setActiveByAgentId(g2.getGroupId(), username, user1);
-
-        log.info("演示数据写入完成: user={}, AI={}, 用户人设=2, 群聊=2", username, aiList.size());
-        return true;
+//
+//        if (username == null || username.isBlank()) {
+//            return false;
+//        }
+//        if (!groupRepository.findAll(username).isEmpty()) {
+//            log.info("用户已有群聊，跳过种子: user={}", username);
+//            return false;
+//        }
+//        log.info("开始写入演示数据: user={}", username);
+//        String now = ZonedDateTime.now().toString();
+//
+//        List<Agent> aiList = ensureGlobalAiAgents(now);
+//
+//        Agent user1 = buildUser(username, now, "追星男孩阿杰", "阿杰", "男", "1998-05-20",
+//                "热情开朗的娱乐迷，喜欢聊影视和时尚", "看电影,追星,摄影", 1);
+//        Agent user2 = buildUser(username, now, "资深娱记小薇", "小薇", "女", "1995-08-15",
+//                "理性专业的娱乐行业观察者", "采访,写作,旅行", 0);
+//        agentRepository.insert(user1);
+//        agentRepository.insert(user2);
+//
+//        Group g1 = new Group();
+//        g1.setSessionId(username);
+//        g1.setName("内娱女神茶话会");
+//        g1.setTopic("娱乐圈八卦与护肤心得");
+//        g1.setScenario("五位顶级女明星在一个私密下午茶聚会，轻松聊天，偶尔互相调侃");
+//        g1.setGroupId(UUID.randomUUID().toString());
+//        g1.setCreatedAt(now);
+//        groupRepository.insert(g1);
+//        for (int i = 0; i < Math.min(4, aiList.size()); i++) {
+//            groupRepository.addMember(g1.getGroupId(), aiList.get(i).getId(), i == 0);
+//        }
+//        groupPersonaRepository.setActiveByAgentId(g1.getGroupId(), username, user1);
+//
+//        Group g2 = new Group();
+//        g2.setSessionId(username);
+//        g2.setName("与刘亦菲的对话");
+//        g2.setTopic("自由对话");
+//        g2.setChatType("private");
+//        g2.setScenario("");
+//        g2.setGroupId(UUID.randomUUID().toString());
+//        g2.setCreatedAt(now);
+//        groupRepository.insert(g2);
+//        groupRepository.addMember(g2.getGroupId(), aiList.get(0).getId(), true);
+//        groupPersonaRepository.setActiveByAgentId(g2.getGroupId(), username, user1);
+//
+//        log.info("演示数据写入完成: user={}, AI={}, 用户人设=2, 群聊=2", username, aiList.size());
+//        return true;
+        return false;
     }
 
     /** 确保全局 AI 演示角色存在，不存在则创建 */

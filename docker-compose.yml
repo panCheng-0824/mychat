@@ -251,7 +251,12 @@ services:
     restart: unless-stopped
     environment:
       - CHAT_AGENT_URL=http://${CHAT_AGENT_HOST:-chat_agent}:${CHAT_AGENT_PORT:-5001}
-      - SPRING_DATASOURCE_URL=jdbc:sqlite:/data/chat_server.db
+      # 宿主机已有 postgres 容器时用 host.docker.internal；同 compose 网络内改为 postgres 服务名
+      - POSTGRES_HOST=${POSTGRES_HOST:-host.docker.internal}
+      - POSTGRES_PORT=${POSTGRES_PORT:-5432}
+      - POSTGRES_DB=${POSTGRES_DB:-mychat}
+      - POSTGRES_USER=${POSTGRES_USER:-root}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-pc0824tq}
       - REDIS_HOST=${REDIS_HOST:-redis}
       - REDIS_PORT=${REDIS_PORT:-6379}
       - REDIS_PASSWORD=${REDIS_PASSWORD:-pc0824tq}

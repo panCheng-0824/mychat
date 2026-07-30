@@ -202,44 +202,49 @@ public class AgentService {
         ModelConfig ttsModel = modelConfigService.getTtsModelById(agent.getTtsModelConfigId());
         java.util.List<String> options = ModelConfigService.parseSpeakerOptions(ttsModel.getTtsSpeakerOptions());
         if (options.isEmpty()) {
+            // 尚无 Speaker / 克隆音色时允许先保存；LiteAvatar 合成前仍需补齐
             agent.setTtsSpeaker(speaker);
             return;
         }
         if (speaker.isBlank()) {
-            throw new IllegalArgumentException("已绑定 TTS 模型，请选择 Speaker");
+            throw new IllegalArgumentException("已绑定 TTS 模型，请选择音色 / Speaker");
         }
         if (!options.contains(speaker)) {
-            throw new IllegalArgumentException("所选 Speaker 不在该 TTS 模型的选项列表中");
+            throw new IllegalArgumentException("所选音色不在该 TTS 模型的选项列表中");
         }
         agent.setTtsSpeaker(speaker);
     }
 
-    /** 校验数字人引擎绑定：liteavatar 需绑定数字人角色卡与 TTS */
+    /** 校验数字人引擎绑定：需绑定已上线的数字人角色卡；liteavatar/liveact 需额外绑定 TTS */
     private void validateAvatarBindings(Agent agent) {
-        String engine = agent.getAvatarEngine() != null ? agent.getAvatarEngine().trim().toLowerCase() : "live2d";
-        if (engine.isEmpty()) {
-            engine = "live2d";
+        String engine = agent.getAvatarEngine() != null ? agent.getAvatarEngine().trim().toLowerCase() : "";
+        if (engine.isEmpty() || "none".equals(engine)) {
+            // 不使用数字人（用户形象 或 AI 角色未选择数字人引擎）
+            agent.setAvatarEngine(engine.isEmpty() ? "none" : "none");
+            agent.setDigitalHumanId("");
+            return;
         }
-        if (!"live2d".equals(engine) && !"liteavatar".equals(engine)) {
-            throw new IllegalArgumentException("avatar_engine 仅支持 live2d 或 liteavatar");
+        if (!"live2d".equals(engine) && !"liteavatar".equals(engine) && !"liveact".equals(engine)) {
+            throw new IllegalArgumentException("avatar_engine 仅支持 live2d、liteavatar 或 liveact");
         }
         agent.setAvatarEngine(engine);
 
         String dhId = agent.getDigitalHumanId() != null ? agent.getDigitalHumanId().trim() : "";
-        if ("live2d".equals(engine)) {
-            agent.setDigitalHumanId("");
-            return;
-        }
-
         if (dhId.isEmpty()) {
-            throw new IllegalArgumentException("LiteAvatar 模式需选择数字人角色卡");
+            throw new IllegalArgumentException("需选择数字人角色卡");
         }
         digitalHumanRepository.findById(dhId)
                 .orElseThrow(() -> new IllegalArgumentException("数字人角色卡不存在: " + dhId));
         agent.setDigitalHumanId(dhId);
 
+        // Live2D 从卡片推导模型名，不需要 TTS
+        if ("live2d".equals(engine)) {
+            return;
+        }
+
+        // LiteAvatar / LiveAct 需要 TTS
         if (agent.getTtsModelConfigId() == null) {
-            throw new IllegalArgumentException("LiteAvatar 模式需绑定 TTS 模型（用于口型同步语音）");
+            throw new IllegalArgumentException("LiteAvatar / LiveAct 模式需绑定 TTS 模型");
         }
     }
 }

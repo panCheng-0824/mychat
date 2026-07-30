@@ -12,7 +12,6 @@ import org.springframework.stereotype.Repository;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.List;
 import java.util.Optional;
 
@@ -90,7 +89,7 @@ public class AgentRepository {
 
         KeyHolder keyHolder = new GeneratedKeyHolder();
         int rows = jdbcTemplate.update(connection -> {
-            PreparedStatement ps = connection.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS);
+            PreparedStatement ps = connection.prepareStatement(sql, new String[]{"id"});
             int i = 1;
             ps.setString(i++, agent.getSessionId());
             ps.setString(i++, agent.getName());

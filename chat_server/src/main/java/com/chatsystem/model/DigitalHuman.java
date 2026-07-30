@@ -30,6 +30,8 @@ public class DigitalHuman {
     private Integer enableFastMode;
     private Integer debug;
     private Integer sampleRate;
+    /** LiveAct 播放阈值：0=全部生成后播放；>0=生成该百分比时开始播放 */
+    private Integer liveactPlayThreshold;
 
     private Integer autoDownload;
     private Integer cacheInMemory;

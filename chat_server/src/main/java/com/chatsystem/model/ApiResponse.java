@@ -65,6 +65,17 @@ public class ApiResponse<T> {
     }
 
     /**
+     * 创建成功响应（仅消息，无数据）
+     *
+     * @param message 成功描述信息
+     * @param <T>     数据类型（通常为 Void）
+     * @return 成功响应（data 为 null）
+     */
+    public static <T> ApiResponse<T> successMessage(String message) {
+        return new ApiResponse<>(200, message, null);
+    }
+
+    /**
      * 创建失败响应
      *
      * @param code    错误状态码（如 400、404、500）

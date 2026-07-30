@@ -35,6 +35,12 @@ public class ModelConfig {
     private String ttsSpeakerOptions = "";
     /** TTS 默认 Speaker */
     private String ttsSpeaker = "";
+    /** TTS 工作模式：clone=语音克隆 / preset=预设音色，默认 clone */
+    private String ttsMode = "clone";
+    /** TTS 风格指令（preset 模式下传给模型的 instruct 参数） */
+    private String ttsInstruct = "";
+    /** TTS 语言（preset 模式下的 language 参数），默认 Auto 自动检测 */
+    private String ttsLanguage = "Auto";
     /** 创建时间（ISO 8601） */
     private String createdAt;
 }

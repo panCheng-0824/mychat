@@ -3,6 +3,7 @@ package com.chatsystem.service;
 import com.chatsystem.model.User;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
@@ -14,9 +15,45 @@ public class AuthSupport {
     private static final Logger log = LoggerFactory.getLogger(AuthSupport.class);
     private final AuthService authService;
 
+    /** 内部服务 Token — 与 chat_agent INTERNAL_SERVICE_TOKEN 对齐；为空则仅本地开发不校验 */
+    @Value("${enhance.internal-token:}")
+    private String internalServiceToken;
+
     public AuthSupport(AuthService authService) {
         this.authService = authService;
     }
+
+    // ──── 内部服务 Token 白名单 ────────────────────────────
+
+    /**
+     * 内部服务调用专用认证：匹配 internalServiceToken 则放行（返回 "_internal_"），
+     * 否则走普通用户认证。
+     */
+    public String requireUsernameOrInternal(String authorization) {
+        String token = extractToken(authorization, null);
+        if (isInternalToken(token)) return "_internal_";
+        return requireUsername(authorization);
+    }
+
+    /**
+     * 内部服务调用专用认证（支持 query token）。
+     */
+    public String requireUsernameOrInternal(String authorization, String queryToken) {
+        String token = extractToken(authorization, queryToken);
+        if (isInternalToken(token)) return "_internal_";
+        return requireUsername(authorization, queryToken);
+    }
+
+    private boolean isInternalToken(String token) {
+        // 未配置内部 Token → 本地开发模式，放行内部调用
+        if (internalServiceToken == null || internalServiceToken.isBlank()) {
+            return true;
+        }
+        if (token == null || token.isBlank()) return false;
+        return token.equals(internalServiceToken);
+    }
+
+    // ──── 普通用户认证 ──────────────────────────────────────
 
     /**
      * 从 Bearer Token 解析用户名，未登录则抛异常

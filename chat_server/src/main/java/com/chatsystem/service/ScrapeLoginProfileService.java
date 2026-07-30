@@ -20,12 +20,17 @@ public class ScrapeLoginProfileService {
 
     private static final Logger log = LoggerFactory.getLogger(ScrapeLoginProfileService.class);
     private static final int DEFAULT_REFRESH_INTERVAL_HOURS = 168;
+    private static final int DEFAULT_KEEP_ALIVE_INTERVAL_HOURS = 24;
 
     private final ScrapeLoginProfileRepository repository;
+    private final ScraplingAgentClient scraplingAgentClient;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    public ScrapeLoginProfileService(ScrapeLoginProfileRepository repository) {
+    public ScrapeLoginProfileService(
+            ScrapeLoginProfileRepository repository,
+            ScraplingAgentClient scraplingAgentClient) {
         this.repository = repository;
+        this.scraplingAgentClient = scraplingAgentClient;
     }
 
     public List<Map<String, Object>> listProfiles(String username) {
@@ -36,6 +41,67 @@ public class ScrapeLoginProfileService {
         ScrapeLoginProfileRecord row = repository.findByIdAndUsername(profileId, username)
                 .orElseThrow(() -> new IllegalArgumentException("登录配置不存在或无权访问: " + profileId));
         return toProfileMap(row);
+    }
+
+    public Map<String, Object> probeProfile(String username, String profileId) {
+        ScrapeLoginProfileRecord row = repository.findByIdAndUsername(profileId, username)
+                .orElseThrow(() -> new IllegalArgumentException("登录配置不存在或无权访问: " + profileId));
+        Map<String, Object> profile = toProfileMap(row);
+        if (!hasAnyAuth(profile)) {
+            throw new IllegalArgumentException("所选登录配置暂无 storage_state 或 cookies，无法探活");
+        }
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("login_url", profile.get("login_url"));
+        payload.put("probe_url", firstNonBlank(
+                getString(profile, "probe_url"),
+                getString(profile, "login_url")));
+        payload.put("timeout", 30);
+        payload.put("headless", true);
+        payload.put("real_chrome", true);
+        String successPattern = getString(profile, "probe_success_pattern");
+        if (successPattern != null && !successPattern.isBlank()) {
+            payload.put("success_pattern", successPattern.trim());
+        }
+        String failurePattern = getString(profile, "probe_failure_pattern");
+        if (failurePattern != null && !failurePattern.isBlank()) {
+            payload.put("failure_pattern", failurePattern.trim());
+        }
+
+        Map<String, Object> storageState = parseJsonObject(extractStorageStateJson(profile));
+        if (storageState != null) {
+            payload.put("storage_state", storageState);
+        }
+        Object cookies = parseJsonValue(getString(profile, "cookies_json"));
+        if (cookies != null) {
+            payload.put("cookies", cookies);
+        }
+
+        Map<String, Object> probe = scraplingAgentClient.authProbe(payload);
+        if (probe.containsKey("error")) {
+            throw new IllegalArgumentException("登录态探活失败: " + probe.get("error"));
+        }
+
+        long nowMs = Instant.now().toEpochMilli();
+        profile.put("last_probe_at", nowMs);
+        profile.put("last_probe_status", getString(probe, "status"));
+        profile.put("last_probe_message", getString(probe, "message"));
+        profile.put("last_probe_url", firstNonBlank(getString(probe, "final_url"), getString(probe, "probe_url")));
+
+        boolean valid = Boolean.TRUE.equals(probe.get("valid"));
+        Object storageStateObj = probe.get("storage_state");
+        if (valid && storageStateObj != null) {
+            try {
+                profile.put("storage_state_json", objectMapper.writeValueAsString(storageStateObj));
+                profile.put("cookies_json", objectMapper.writeValueAsString(
+                        probe.getOrDefault("cookies_simple", Map.of())));
+            } catch (Exception e) {
+                throw new IllegalArgumentException("探活结果序列化失败: " + e.getMessage());
+            }
+            profile.put("auth_updated_at", nowMs);
+        }
+
+        return upsertProfile(username, profile);
     }
 
     public Map<String, Object> upsertProfile(String username, Map<String, Object> body) {
@@ -93,6 +159,9 @@ public class ScrapeLoginProfileService {
         profile.put("site_name", siteName.trim());
         profile.put("login_url", loginUrl.trim());
         profile.put("refresh_interval_hours", refreshHours);
+        profile.put("keep_alive_enabled", parseBoolean(body.get("keep_alive_enabled"), true));
+        profile.put("keep_alive_interval_hours", normalizeKeepAliveInterval(body.get("keep_alive_interval_hours")));
+        profile.put("probe_url", firstNonBlank(getString(body, "probe_url"), loginUrl.trim()));
         profile.put("updated_at", nowMs);
         long createdAtMs = parseLong(body.get("created_at"),
                 existing.map(this::parseCreatedAtMsFromRow).orElse(nowMs));
@@ -189,8 +258,20 @@ public class ScrapeLoginProfileService {
         return !extractStorageStateJson(profile).isBlank();
     }
 
+    public boolean hasAnyAuth(Map<String, Object> profile) {
+        if (hasValidAuth(profile)) {
+            return true;
+        }
+        String cookies = getString(profile, "cookies_json");
+        return cookies != null && !cookies.isBlank();
+    }
+
     public boolean isAuthStale(Map<String, Object> profile) {
-        if (!hasValidAuth(profile)) {
+        String lastProbeStatus = getString(profile, "last_probe_status");
+        if ("expired".equalsIgnoreCase(lastProbeStatus)) {
+            return true;
+        }
+        if (!hasAnyAuth(profile)) {
             return true;
         }
         long authUpdatedAt = parseLong(profile.get("auth_updated_at"), 0);
@@ -229,8 +310,16 @@ public class ScrapeLoginProfileService {
     }
 
     private void enrichProfileMeta(Map<String, Object> profile) {
-        profile.put("has_auth", hasValidAuth(profile));
+        profile.put("keep_alive_enabled", parseBoolean(profile.get("keep_alive_enabled"), true));
+        profile.put("keep_alive_interval_hours", normalizeKeepAliveInterval(profile.get("keep_alive_interval_hours")));
+        profile.put("probe_url", firstNonBlank(getString(profile, "probe_url"), getString(profile, "login_url")));
+        profile.put("has_auth", hasAnyAuth(profile));
         profile.put("auth_stale", isAuthStale(profile));
+        String status = getString(profile, "last_probe_status");
+        if (status == null || status.isBlank()) {
+            status = hasAnyAuth(profile) ? (isAuthStale(profile) ? "stale" : "unknown") : "missing";
+        }
+        profile.put("auth_status", status);
     }
 
     @SuppressWarnings("unchecked")
@@ -298,5 +387,60 @@ public class ScrapeLoginProfileService {
     private String getString(Map<String, Object> map, String key) {
         Object value = map.get(key);
         return value != null ? value.toString() : null;
+    }
+
+    private Map<String, Object> parseJsonObject(String text) {
+        Object parsed = parseJsonValue(text);
+        if (parsed instanceof Map<?, ?> map) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> typed = (Map<String, Object>) map;
+            return typed;
+        }
+        return null;
+    }
+
+    private Object parseJsonValue(String text) {
+        if (text == null || text.isBlank()) {
+            return null;
+        }
+        try {
+            return objectMapper.readValue(text, new TypeReference<>() {});
+        } catch (Exception e) {
+            log.warn("登录配置 JSON 解析失败: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private boolean parseBoolean(Object value, boolean defaultValue) {
+        if (value instanceof Boolean bool) {
+            return bool;
+        }
+        if (value != null) {
+            String text = value.toString().trim();
+            if ("true".equalsIgnoreCase(text) || "1".equals(text) || "yes".equalsIgnoreCase(text)) {
+                return true;
+            }
+            if ("false".equalsIgnoreCase(text) || "0".equals(text) || "no".equalsIgnoreCase(text)) {
+                return false;
+            }
+        }
+        return defaultValue;
+    }
+
+    private int normalizeKeepAliveInterval(Object value) {
+        int hours = parseInt(value, DEFAULT_KEEP_ALIVE_INTERVAL_HOURS);
+        if (hours < 1) {
+            return 1;
+        }
+        return Math.min(hours, 168);
+    }
+
+    private String firstNonBlank(String... values) {
+        for (String value : values) {
+            if (value != null && !value.isBlank()) {
+                return value.trim();
+            }
+        }
+        return null;
     }
 }

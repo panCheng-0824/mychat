@@ -114,6 +114,16 @@ public class GroupController {
         return ApiResponse.success(groups);
     }
 
+    @GetMapping("/{id}")
+    public ApiResponse<Group> getGroup(@PathVariable String id) {
+        try {
+            Group group = groupService.getGroup(id);
+            return ApiResponse.success(group);
+        } catch (IllegalArgumentException e) {
+            return ApiResponse.error(404, e.getMessage());
+        }
+    }
+
     @PostMapping("/{id}/members")
     public ApiResponse<Map<String, Object>> addMembers(@PathVariable String id, @RequestBody Map<String, Object> body) {
         List<Long> agentIds = getLongList(body, "agent_ids");
@@ -300,7 +310,10 @@ public class GroupController {
         // 是否驱动数字人（舞台打开）：写入 ChatRun，供 SSE/Agent 分流
         // true → LiteAvatar 走 OAC inject；false → 不注入，前端可浏览器播 TTS + 音响 UI
         boolean avatarDrive = parseTruthy(body.get("avatar_drive"));
-        log.info("[{}] 数字人驱动标志: avatar_drive={}, group_id={}", traceId, avatarDrive, id);
+        String liveactMode = body.containsKey("liveact_mode")
+                ? String.valueOf(body.get("liveact_mode")).trim()
+                : "api";
+        log.info("[{}] 数字人驱动标志: avatar_drive={}, liveact_mode={}, group_id={}", traceId, avatarDrive, liveactMode, id);
 
         // run_id：一次用户消息对应一次 Agent 执行；与 SSE stream_id 对齐，禁止断线重连隐式新建 run
         String runId = "run_" + UUID.randomUUID().toString().substring(0, 12);
@@ -315,6 +328,14 @@ public class GroupController {
         runMeta.put("status", "pending");
         runMeta.put("user_message", saved.getContent() != null ? saved.getContent() : "");
         runMeta.put("avatar_drive", avatarDrive ? "true" : "false");
+        runMeta.put("liveact_mode", liveactMode);
+
+        // ★ LiveAct 生成参数：从请求体穿透到 Agent 上下文
+        runMeta.put("la_fps", String.valueOf(body.getOrDefault("la_fps", "20")));
+        runMeta.put("la_main_prompt", String.valueOf(body.getOrDefault("la_main_prompt", "一个人在说话")));
+        runMeta.put("la_prompt_json", String.valueOf(body.getOrDefault("la_prompt_json", "")));
+        runMeta.put("la_stream_audio", String.valueOf(body.getOrDefault("la_stream_audio", "true")));
+
         redisService.saveChatRun(runId, runMeta);
         redisService.setStreamStatus(runId, "pending");
 
@@ -503,8 +524,27 @@ public class GroupController {
                 // 数字人驱动：ChatRun 优先，缺省 false（关舞台 → 不 OAC inject）
                 boolean avatarDrive = "true".equalsIgnoreCase(runMeta.getOrDefault("avatar_drive", "false"));
                 context.put("avatar_drive", avatarDrive);
-                log.info("[{}] 上下文组装完成，开始 RPC: run_id={}, chat_type={}, avatar_drive={}",
-                        traceId, runId, chatType, avatarDrive);
+                String liveactMode = runMeta.getOrDefault("liveact_mode", "api");
+                context.put("liveact_mode", liveactMode);
+
+                // ★ LiveAct 生成参数：注入到每个 agent 定义中（Python 侧从 agent_def 读取）
+                String laFps = runMeta.getOrDefault("la_fps", "20");
+                String laMainPrompt = runMeta.getOrDefault("la_main_prompt", "一个人在说话");
+                String laPromptJson = runMeta.getOrDefault("la_prompt_json", "");
+                String laStreamAudio = runMeta.getOrDefault("la_stream_audio", "true");
+                @SuppressWarnings("unchecked")
+                List<Map<String, Object>> agents = (List<Map<String, Object>>) context.get("agents");
+                if (agents != null) {
+                    for (Map<String, Object> agent : agents) {
+                        agent.put("liveact_fps", laFps);
+                        agent.put("liveact_main_prompt", laMainPrompt);
+                        agent.put("liveact_prompt_json", laPromptJson);
+                        agent.put("liveact_stream_audio", laStreamAudio);
+                    }
+                }
+
+                log.info("[{}] 上下文组装完成，开始 RPC: run_id={}, chat_type={}, avatar_drive={}, liveact_mode={}",
+                        traceId, runId, chatType, avatarDrive, liveactMode);
                 agentRpcClient.streamRpcCall(context, emitter, runId);
 
             } catch (Exception e) {

@@ -280,6 +280,15 @@ public class AgentRpcClient {
             log.debug("[{}] RPC 行 #{}: type={}, agent_name={}",
                     traceId, lineNumber, eventType, agentName);
 
+            // ★ TRACE-DEBUG: chunk 事件打印 content
+            if ("chunk".equals(eventType)) {
+                Object cObj = eventData.get("content");
+                Object csObj = eventData.get("chunk_seq");
+                log.info("[TRACE-CHUNK] JAVA-RECV #{} | type=chunk | agent={} | chunk_seq={} | content={}",
+                        lineNumber, agentName, csObj,
+                        cObj != null ? "\"" + cObj.toString() + "\"" : "null");
+            }
+
             // 累积 AI 消息内容：仅 chunk / sync_reply 进入正文
             // tool_result / web_sources / memory_refs 等增强元数据不入库，避免污染气泡
             if ("chunk".equals(eventType)) {
@@ -603,6 +612,10 @@ public class AgentRpcClient {
 
     private void safeRawSend(SseEmitter emitter, String rawData) {
         try {
+            // ★ TRACE-DEBUG: 如果是 chunk 事件，打印发送给前端的 content
+            if (rawData.contains("\"type\":\"chunk\"")) {
+                log.info("[TRACE-CHUNK] JAVA-SEND | rawData={}", rawData.substring(0, Math.min(rawData.length(), 200)));
+            }
             emitter.send(SseEmitter.event().name("message").data(rawData, MediaType.APPLICATION_JSON));
         } catch (Exception ex) {
             log.info("[{}] SSE 原始数据发送跳过（连接已关闭）: {}", MDC.get("traceId"), ex.getMessage());

@@ -168,6 +168,14 @@ public class GroupService {
     }
 
     /**
+     * 根据群聊 group_id 查询单个群聊信息
+     */
+    public Group getGroup(String groupId) {
+        return groupRepository.findById(groupId)
+                .orElseThrow(() -> new IllegalArgumentException("群聊不存在: " + groupId));
+    }
+
+    /**
      * 按业务 ID 查询群聊详情
      *
      * @param groupId 群聊业务 ID（UUID 格式）
