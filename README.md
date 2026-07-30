@@ -1,6 +1,8 @@
-# 智能聊天群 (mychat)
+# 潼潼的工作室 (mychat)
 
-支持**多智能体（Multi-Agent）群聊 / 私聊**的全栈系统：用户可在一个群里同时与多个 AI 角色对话，由 Agent 引擎负责角色分发、流式回复、话题守护与对话总结；通过 **Memory Agent Platform** 提供长期记忆；并集成 **OpenAvatarChat 数字人渲染、语音对话（TTS/ASR）、网页抓取（Scrapling）与聊天增强（联网检索）**。
+支持**多智能体（Multi-Agent）群聊 / 私聊**的全栈系统：用户可在一个群里同时与多个 AI 角色对话，由 Agent 引擎负责角色分发、流式回复、话题守护与对话总结；通过 **Memory Agent Platform** 提供长期记忆；并集成 **OpenAvatarChat 数字人渲染（WebRTC + Live2D）、实时语音对话（WebSocket ASR/TTS）、网页抓取（Scrapling）与聊天增强（联网检索）**。
+
+> **数据库**：主库已从 SQLite 迁移至 **PostgreSQL**，兼容 Docker 或宿主直连。
 
 > **运行环境**：本仓库全部业务模块按 **macOS（含 Apple Silicon）本地开发** 维护与验证。中间件可用 Docker；应用服务（`chat_web` / `chat_server` / `chat_agent` / `chat_bot_agent` / `OpenAvatarChat`）均在 Mac 上启动。
 
@@ -8,14 +10,14 @@
 
 - **多角色群聊**：Router 自动分发由谁回复，支持 `@` 提及；可配置全员自主判断发言。
 - **私聊快路径**：显式 `chat_type: group | private`，私聊走独立图（`entry → agent_response → END`），避免群聊 reflect 自问自答。
-- **流式回复**：基于 SSE 的逐字流式输出，前端可渲染过程态（思考 / TTS 等）。
+- **流式回复**：基于 SSE 的逐字流式输出，前端可渲染过程态（思考 / 工具调用 / 增强注入 / TTS 等）。
 - **话题守护 / 反思**：Topic Guard 检测偏离，Reflect 决定继续或总结，自动生成 L1/L2 摘要。
 - **长期记忆（Memory Agent Platform）**：MCP 对外暴露；LightRAG（语义 + 图谱）与 GrepRAG（关键词 + FTS5）；多租户隔离。
-- **数字人**：角色卡管理（LiteAvatar / Live2D）；聊天舞台驱动形象；对接仓库内 **OpenAvatarChat**（口型 / WebRTC）。
-- **语音能力**：角色可绑定 ASR / TTS 模型配置；流式回复后分段 TTS，支持舞台口型注入。
-- **网页抓取（Scrapling）**：任务配置、站点登录态、http / 动态 / 隐身模式；管理页操作，聊天侧可按需触发。
-- **聊天增强**：记忆注入优化、按需联网检索、抓取结果回灌对话（bot 挂掉时主聊天仍可用）。
-- **可配置模型**：LLM / Embedding / ASR / TTS，兼容 OpenAI 协议；连通性探测。
+- **数字人**：角色卡管理（LiteAvatar / Live2D）；Live2D Cubism Framework 已 vendored 至 `chat_web/vendor/`，运行时资源在 `chat_web/public/live2d/`；聊天舞台驱动形象；对接仓库内 **OpenAvatarChat**（WebRTC / ExternalInjector / 口型同步）。
+- **实时语音**：支持 WebSocket 实时 ASR 识别与 TTS 合成；角色可绑定语音配置（参考音频、音色）；流式回复后分段 TTS，自动注入数字人舞台口型时间戳。
+- **音乐管理**：内置音乐库管理，支持角色绑定背景音乐（`MusicView`）。
+- **网页抓取（Scrapling）**：任务配置、站点登录态、http / 动态 / 隐身模式；浏览器会话自动保活（`session_keeper`）；管理页操作，聊天侧可按需触发。
+- **聊天增强**：记忆注入优化、按需联网检索、抓取结果回灌对话；前端 ProcessTrace 组件可视化增强过程。
 - **文件上传**：预览图等走 MinIO 对象存储。
 - **沉浸式前端**：Vue 3 + GSAP + Lenis；数字人管理、抓取台、语音工具条等。
 
@@ -35,7 +37,7 @@ flowchart TD
     Neo4j[("Neo4j · Docker")]
     Milvus[("Milvus · Docker")]
     MinIO[("MinIO · Docker")]
-    SQLite[("SQLite")]
+    PostgreSQL[("PostgreSQL")]
 
     Web -->|REST + SSE| Server
     Server -->|JSON-RPC / 流式| Agent
@@ -44,12 +46,11 @@ flowchart TD
     Server --> MinIO
     Agent -->|音频注入口型| OAC
     Web -->|LiteAvatar iframe / WebRTC| OAC
-    Server --> SQLite
+    Server --> PostgreSQL
     Agent --> Redis
     Bot --> Redis
     Bot --> Neo4j
     Bot --> Milvus
-    Bot --> SQLite
 ```
 
 > Milvus standalone 依赖 `etcd` + `minio`。资源受限时可跳过 Milvus，降级为 GrepRAG + Neo4j（见 `docker-compose.yml` 注释）。
@@ -72,17 +73,19 @@ flowchart TD
 | 模块 | 角色 | 技术 | 端口 |
 |------|------|------|------|
 | `chat_web` | 前端 | Vue 3 · Vite · TypeScript · Pinia · Vue Router · GSAP · Lenis · Live2D Cubism | 3000 / 5173 |
-| `chat_server` | 业务层 | Spring Boot 3.4 · Java 17 · SQLite · MinIO SDK | 8080 |
-| `chat_agent` | Agent 引擎 | Python 3.11 · FastAPI · LangGraph | 5001 |
-| `chat_bot_agent` | 记忆 / 抓取 | Python 3.11 · FastAPI · MCP · Scrapling / Playwright | 5002 |
-| `OpenAvatarChat` | 数字人渲染 | Python · LiteAvatar · WebRTC（本仓库子目录） | 8282 |
-| 存储 | 基础设施 | Redis 7 · Neo4j 5 · Milvus 2.4 · MinIO · SQLite | — |
+| `chat_server` | 业务层 | Spring Boot 3.4 · Java 17 · PostgreSQL（JPA） · MinIO SDK | 8080 |
+| `chat_agent` | Agent 引擎 | Python 3.11 · FastAPI · LangGraph · TTS 多源适配（Edge / CosyVoice / ChatTTS） | 5001 |
+| `chat_bot_agent` | 记忆 / 抓取 | Python 3.11 · FastAPI · MCP · Scrapling / Playwright · 浏览器会话保活 | 5002 |
+| `OpenAvatarChat` | 数字人渲染 | Python · LiteAvatar · WebRTC · ExternalInjector（本仓库子目录） | 8282 |
+| 存储 | 基础设施 | Redis 7 · Neo4j 5 · Milvus 2.4 · MinIO · PostgreSQL | — |
 
 ## 目录结构
 
 ```
 mychat/
 ├── chat_web/                 # 前端（Vue 3）· Mac
+│   ├── vendor/cubism-framework/  # Live2D Cubism Framework（vendored）
+│   └── public/live2d/            # Core / Shaders / 示例模型
 ├── chat_server/              # 业务层（Spring Boot）· Mac
 ├── chat_agent/               # Agent 引擎（LangGraph）· Mac
 ├── chat_bot_agent/           # Memory + Scrapling · Mac
@@ -92,7 +95,6 @@ mychat/
 │   │   └── chat_local_mac.yaml      # Mac 独立全链路调试用
 │   ├── launch.sh             # macOS 启动脚本 → streamer_only
 │   └── src/                  # 引擎与 handlers（权重/模型不入库）
-├── CubismSdkForWeb-5-r.5/    # Live2D Cubism SDK
 ├── docs/                     # 设计文档
 ├── docker-compose.yml        # 中间件 + 四服务编排（不含 OAC）
 ├── .env.example
@@ -102,7 +104,6 @@ mychat/
 不入库的本地产物（见 `.gitignore`）：
 
 - `OpenAvatarChat/venv`、`models/`、`resource/avatar/*`、LiteAvatar `weights/`（需本机下载）
-- `chat_web/public/live2d/`（`npm run copy-live2d` 生成）
 - `virtual_streamer/`（实验目录）
 
 ## 快速开始（macOS）
@@ -119,6 +120,12 @@ mychat/
 ```bash
 cp .env.example .env
 # 至少填入 LLM_API_KEY / LLM_BASE_URL
+# PostgreSQL 数据库：
+#   POSTGRES_HOST=localhost
+#   POSTGRES_PORT=5432
+#   POSTGRES_DB=mychat
+#   POSTGRES_USER=root
+#   POSTGRES_PASSWORD=<your_password>
 # 数字人（Mac 本地 OAC）：
 #   OAC_BASE_URL=http://localhost:8282
 #   VITE_OAC_URL=http://localhost:8282
@@ -132,8 +139,11 @@ cp .env.example .env
 **方式 A — Docker 起中间件，应用在 Mac 本地跑（推荐开发）：**
 
 ```bash
+# 启动中间件（可按需选择）
 docker-compose --env-file .env up -d redis neo4j etcd minio milvus
-# .env 中 REDIS_HOST=localhost 等保持本机地址
+# 如果 Docker 起 PostgreSQL：docker-compose --env-file .env up -d postgres
+# 或用宿主直装 PostgreSQL（brew install postgresql@16）
+# .env 中 REDIS_HOST=localhost、POSTGRES_HOST=localhost 等保持本机地址
 ```
 
 ```bash
@@ -201,6 +211,7 @@ chmod +x launch.sh
 | OpenAvatarChat | http://localhost:8282 | Mac |
 | Neo4j | http://localhost:7474 | Docker |
 | MinIO | http://localhost:9000 / :9001 | Docker |
+| PostgreSQL | localhost:5432 | Docker / 宿主 |
 
 ## 功能模块速览
 
@@ -210,16 +221,18 @@ chmod +x launch.sh
 
 ### 数字人与语音
 
-- **数字人角色卡**：引擎、形象、FPS、上下线、绑定 Agent。
-- **Live2D**：Cubism SDK，构建前 `copy-live2d`。
-- **LiteAvatar + OpenAvatarChat**：Mac 本地 `:8282`；chat_agent 分段 TTS 后注入口型。
-- **TTS**：按句分段合成，SSE 过程事件；可与舞台联动。
+- **数字人角色卡**：引擎（LiteAvatar / Live2D）、形象资源、FPS、上下线状态、绑定 Agent。
+- **Live2D**：Cubism Framework vendored 至 `chat_web/vendor/cubism-framework`（TypeScript 源码，含渲染器、物理引擎、表情/动作系统），运行时资源（Core JS、Shader、示例模型 Haru/Hiyori/Mao 等）在 `chat_web/public/live2d/`。已加入版本管理，无需额外构建步骤。
+- **LiteAvatar + OpenAvatarChat**：Mac 本地 `:8282`；支持 WebRTC 实时流 + ExternalInjector 外置 TTS 音频注入；`chat_agent` 分段 TTS 后自动注入口型时间戳，驱动数字人舞台。
+- **TTS 语音**：多源适配（Edge TTS / CosyVoice / ChatTTS 等）；按句分段合成，SSE 过程事件推送；`RealtimeVoiceView` 支持 WebSocket 实时语音对话。
+- **音乐**：`MusicView` 管理曲库，角色可绑定背景音乐，聊天中自动播放。
 
 ### Scrapling 抓取
 
-- 管理页配置任务与登录 profile。
-- bot 执行 http / 浏览器动态抓取；支持 storage_state。
-- chat_server 代理 API；chat_agent 可在增强路径中按需调用。
+- 管理页（`ScraplingView`）配置任务：目标 URL、选择器、登录 profile。
+- bot 执行 http / 浏览器动态抓取；`session_keeper` 自动保活浏览器会话，支持长时间任务。
+- 支持 storage_state 持久化登录态。
+- chat_server 代理 API；chat_agent 可在增强（Enhance）路径中按需调用，结果回灌对话。
 
 ### 聊天流设计文档
 
