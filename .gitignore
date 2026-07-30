@@ -28,9 +28,6 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 .vite/
-# Live2D 资源由 npm run copy-live2d 从 CubismSdk 复制生成
-chat_web/public/live2d/
-
 # ---------- Python (chat_agent / chat_bot_agent) ----------
 __pycache__/
 *.py[cod]
@@ -53,6 +50,10 @@ target/
 *.sqlite
 *.db
 chat_server/data/
+# PG 数据同步脚本含 api_key / password_hash，勿入库
+chat_server/src/main/resources/db/postgres/data_sync.sql
+# LiveAct 运行时缓存（视频/音频产物）
+chat_server/liveact_cache/
 
 # ---------- OpenAvatarChat（纳入源码与 Mac 配置；排除模型/环境/体积过大资源）----------
 OpenAvatarChat/.venv/
@@ -77,5 +78,6 @@ OpenAvatarChat/uv.lock
 # ---------- 其它本地目录 ----------
 virtual_streamer/
 PythonProject/
+小潼/
 *.pcm
 .lock/
