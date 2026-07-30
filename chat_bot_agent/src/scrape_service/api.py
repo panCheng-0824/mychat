@@ -20,6 +20,7 @@ from src.scrape_service.auth_session import (
     get_login_session_status,
     start_login_session,
 )
+from src.scrape_service.session_keeper import probe_login_state
 from src.scrape_service.service import (
     fetch_page,
     format_fetch_result,
@@ -206,6 +207,21 @@ class AuthCancelRequest(BaseModel):
     session_id: str = Field(..., description="start 返回的 session_id")
 
 
+class AuthProbeRequest(BaseModel):
+    login_url: str = Field(..., description="登录页 URL")
+    probe_url: str | None = Field(default=None, description="探活 URL；为空时回退到 login_url")
+    storage_state: dict[str, Any] | None = Field(default=None, description="Playwright storage_state")
+    cookies: dict[str, str] | list[dict[str, Any]] | None = Field(
+        default=None,
+        description='可选 cookies，支持 {"name":"value"} 或 Playwright cookie 列表',
+    )
+    timeout: int | None = Field(default=None, ge=5, le=120, description="探活超时秒数")
+    success_pattern: str | None = Field(default=None, description="页面命中该文本视为有效")
+    failure_pattern: str | None = Field(default=None, description="页面命中该文本视为失效")
+    headless: bool = Field(default=True, description="是否使用无头浏览器探活")
+    real_chrome: bool | None = Field(default=None, description="是否优先使用本机 Chrome")
+
+
 @router.get("/status")
 async def scrapling_status() -> dict[str, Any]:
     """查询 Scrapling 模块安装与可用模式。"""
@@ -387,6 +403,37 @@ async def scrapling_auth_cancel(body: AuthCancelRequest) -> dict[str, Any]:
 async def scrapling_auth_status(session_id: str) -> dict[str, Any]:
     """查询登录会话是否仍在进行。"""
     return await asyncio.to_thread(get_login_session_status, session_id)
+
+
+@router.post("/auth/probe")
+async def scrapling_auth_probe(body: AuthProbeRequest) -> dict[str, Any]:
+    """探活登录态，并尽量导出更新后的 storage_state。"""
+    logger.info("REST scrapling/auth/probe: login_url=%s probe_url=%s", body.login_url, body.probe_url)
+    try:
+        result = await asyncio.to_thread(
+            probe_login_state,
+            login_url=body.login_url,
+            probe_url=body.probe_url,
+            storage_state=body.storage_state,
+            cookies=body.cookies,
+            timeout=body.timeout,
+            success_pattern=body.success_pattern,
+            failure_pattern=body.failure_pattern,
+            headless=body.headless,
+            real_chrome=body.real_chrome,
+        )
+        if result.get("ok") is False and result.get("status") == "error":
+            raise HTTPException(status_code=503, detail=result.get("message") or "登录态探活失败")
+        return result
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except HTTPException:
+        raise
+    except RuntimeError as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
+    except Exception as e:
+        logger.error("REST scrapling/auth/probe 失败: %s", e, exc_info=True)
+        raise HTTPException(status_code=500, detail=f"登录态探活失败: {e}") from e
 
 
 class XhsStorageRequest(BaseModel):
