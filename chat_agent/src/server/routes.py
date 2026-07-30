@@ -169,6 +169,7 @@ async def _execute_group_chat(
         "chat_type": params.get("chat_type", "group"),
         # 舞台打开才驱动 OAC；关闭时 agent 不 inject，交由前端浏览器 TTS
         "avatar_drive": bool(params.get("avatar_drive", False)),
+        "liveact_mode": str(params.get("liveact_mode", "api")),
         "memory_context": "",
         "memory_ids": [],
         "web_search_context": "",
@@ -200,6 +201,10 @@ async def _execute_group_chat(
     logger.info(
         "[%s] 初始状态构造完成，字段数=%d，graph 编译中...",
         trace_id, len(initial_state),
+    )
+    logger.info(
+        "[%s] LiveAct 参数: avatar_drive=%s, liveact_mode=%s",
+        trace_id, initial_state.get("avatar_drive"), initial_state.get("liveact_mode"),
     )
 
     # ---- 创建流式队列，用于 agent_node 向本生成器推送 LLM chunk ----
@@ -322,6 +327,7 @@ async def _execute_group_chat(
 
     # ---- 主协程：从队列读取 LLM chunk 并逐条 yield ----
     # 带心跳：超过 15 秒无数据则推送 ping 事件，防止代理层读超时断开
+    _yield_seq = 0
     try:
         while True:
             try:
@@ -335,6 +341,14 @@ async def _execute_group_chat(
                 break
 
             # 逐条 yield LLM chunk / done 事件给客户端
+            _yield_seq += 1
+            logger.info(
+                "[TRACE-CHUNK] YIELD #%d | type=%s | agent=%s | content=%r",
+                _yield_seq,
+                item.get("type", "?"),
+                item.get("agent_name", "?"),
+                item.get("content", "")[:40] if item.get("type") == "chunk" else "-",
+            )
             yield item
             stream_queue.task_done()
 

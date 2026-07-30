@@ -14,6 +14,12 @@ MIN_CHARS = 8
 
 _SENTENCE_END = re.compile(r"(?<=[。！？；!?;\n…])")
 _SOFT_BREAK = re.compile(r"(?<=[，、,：:])")
+# 全标点段：孤儿标点，粘回上一段
+_RE_PURE_PUNCT = re.compile(r'^[！？。，、；：!?;,:.\n…]+$')
+# 段首标点 + 正文：标点部分粘回上一段，正文独立
+_RE_LEADING_PUNCT = re.compile(r'^[！？。，、；：!?;,:.\n…]+')
+# 重复标点：哦！。 → 哦！
+_RE_DUP_PUNCT = re.compile(r'([！？。])[！？。]$')
 
 
 def split_tts_segments(text: str, max_chars: int = DEFAULT_MAX_CHARS) -> List[str]:
@@ -24,6 +30,7 @@ def split_tts_segments(text: str, max_chars: int = DEFAULT_MAX_CHARS) -> List[st
       1. 先按句末标点切开
       2. 仍超长则按逗号等软断点再切，必要时硬切
       3. 过短片段向后合并
+      4. 清理孤儿标点（如 "？！" 切分后残留的 "！" 开头段）和末尾重复标点
     """
     raw = (text or "").strip()
     if not raw:
@@ -34,8 +41,33 @@ def split_tts_segments(text: str, max_chars: int = DEFAULT_MAX_CHARS) -> List[st
     if not pieces:
         pieces = [raw]
 
+    # 清理孤儿标点：如果段首只有标点，把它粘回上一段末尾
+    cleaned: List[str] = []
+    for p in pieces:
+        if not cleaned:
+            cleaned.append(p)
+            continue
+        # 该段完全是标点 ⇒ 粘到上一段
+        if _RE_PURE_PUNCT.match(p):
+            cleaned[-1] += p
+        # 段首是标点但后面有文字 ⇒ 标点部分粘到上一段，文字部分独立
+        elif _RE_LEADING_PUNCT.match(p):
+            m = _RE_LEADING_PUNCT.match(p)
+            punct = m.group(0)
+            body = p[m.end():].strip()
+            if body:
+                cleaned[-1] += punct
+                cleaned.append(body)
+            else:
+                cleaned[-1] += p
+        else:
+            cleaned.append(p)
+
+    # 清理末尾重复标点（如 "哦！。" → "哦！"）
+    cleaned = [_RE_DUP_PUNCT.sub(r"\1", s) for s in cleaned]
+
     chunks: List[str] = []
-    for piece in pieces:
+    for piece in cleaned:
         if len(piece) <= max_chars:
             chunks.append(piece)
             continue
@@ -72,5 +104,9 @@ def _merge_short(chunks: List[str], max_chars: int) -> List[str]:
         else:
             merged.append(buf)
             buf = nxt
-    merged.append(buf)
+    # 兜底：末尾段太短则向前合并，避免 1~2 字片段导致 TTS 模型异常
+    if len(buf) < MIN_CHARS and merged:
+        merged[-1] += buf
+    else:
+        merged.append(buf)
     return merged

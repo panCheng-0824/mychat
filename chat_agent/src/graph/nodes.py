@@ -17,13 +17,17 @@ agent_response 内部根据 response_mode 使用 asyncio.gather（parallel）或
 """
 
 import asyncio
+import base64 as b64
+import io
 import json
 import logging
 import random
 import re
 import uuid
+import wave
 from typing import Any, Dict, List, Optional
 
+import httpx
 from src.agents.base import BaseAgent
 from src.graph.state import GroupChatState
 from src.config.silence_corpus import get_silence_phrase
@@ -467,6 +471,82 @@ def _build_enriched_system_prompt(agent_def: dict) -> str:
         f"[你的角色档案，请严格据此扮演，不得偏离]\n"
         f"{profile_text}"
     )
+
+
+# ============================================================================
+#  TTS 格式重写节点：在 LLM 输出后、TTS 合成前执行
+# ============================================================================
+
+# 中方括号动作描写：[双手叉腰] / [星星眼] 等
+_RE_BRACKET_ACTION = re.compile(r"\[[^\[\]]{2,80}]")
+# Unicode 表情符号
+_RE_EMOJI = re.compile(
+    r"[\U0001F300-\U0001F9FF\U0001FA00-\U0001FA6F\U00002600-\U000027BF"
+    r"\U0001F600-\U0001F64F\U0001F680-\U0001F6FF\u200D\uFE0F]"
+)
+# Markdown 代码块
+_RE_CODE_BLOCK = re.compile(r"```[\s\S]*?```")
+# 思考标签  response / thinking
+_RE_THINKING_TAG = re.compile(r"</?thinking>", re.IGNORECASE)
+# Markdown 格式标记
+_RE_MD_BOLD = re.compile(r"\*\*(.+?)\*\*")
+_RE_MD_ITALIC = re.compile(r"\*(.+?)\*")
+_RE_MD_HEADING = re.compile(r"^#{1,6}\s+", re.MULTILINE)
+# 多余空格
+_RE_MULTI_SPACE = re.compile(r"[ ]{2,}")
+# 句末无标点的行 → 补句号
+_RE_NO_SENTENCE_END = re.compile(r"([^。！？！？\n])$")
+
+
+def _rewrite_for_tts(raw_text: str, agent_nickname: str = "AI") -> str:
+    """
+    LLM 输出 → TTS 可播报纯文本的重写节点。
+
+    处理策略（与 prompt 解耦）：
+    1. 移除思考标签、代码块
+    2. 移除中括号动作描写 [...]  
+    3. 移除 emoji
+    4. 移除 Markdown 格式标记（保留内容）
+    5. 确保每句话以中文标点结尾
+    6. 按换行输出，一行一句话
+    """
+    text = (raw_text or "").strip()
+    if not text:
+        return ""
+
+    # 1. 移除思考标签和代码块
+    text = _RE_THINKING_TAG.sub("", text)
+    text = _RE_CODE_BLOCK.sub("", text)
+
+    # 2. 移除中括号动作
+    text = _RE_BRACKET_ACTION.sub("", text)
+
+    # 3. 移除 emoji
+    text = _RE_EMOJI.sub("", text)
+
+    # 4. 移除 Markdown 格式标记（保留内容）
+    text = _RE_MD_BOLD.sub(r"\1", text)
+    text = _RE_MD_ITALIC.sub(r"\1", text)
+    text = _RE_MD_HEADING.sub("", text)
+
+    # 5. 按行处理，每行确保以中文标点结尾
+    lines = text.split("\n")
+    rewritten: list[str] = []
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        line = _RE_MULTI_SPACE.sub(" ", line)
+        # 如果行末没有中文句号/感叹号/问号，补句号
+        if not _RE_NO_SENTENCE_END.search(line):
+            line += "。"
+        rewritten.append(line)
+
+    logger.info(
+        "[tts-rewrite] %s 回复已重写: %d→%d 字",
+        agent_nickname, len(raw_text), len("".join(rewritten)),
+    )
+    return "\n".join(rewritten)
 
 
 # ============================================================================
@@ -1401,36 +1481,401 @@ async def agent_decision_node(state: GroupChatState) -> Dict[str, Any]:
 # LiteAvatar 同步 TTS 辅助
 # ============================================================================
 
-def _needs_sync_tts(agent_def: Dict[str, Any], avatar_drive: bool = False) -> bool:
-    """
-    LiteAvatar + 已配置 TTS + 前端打开数字人舞台 → 同步 TTS 并注入 OAC。
+def _is_liveact_agent(agent_def: Dict[str, Any]) -> bool:
+    """检测当前角色是否为 LiveAct 数字人（绑定了 digital_human_id 且 engine=liveact）"""
+    engine = (agent_def.get("avatar_engine") or "").strip().lower()
+    dh_id = (agent_def.get("digital_human_id") or "").strip()
+    return engine == "liveact" and bool(dh_id)
 
-    舞台关闭（avatar_drive=False）时不走此路径：普通流式出字，
-    由前端浏览器播放 TTS 并展示音响 UI，避免后台空转驱动。
+
+def _wav_base64_from_pcm(pcm: bytes, sample_rate: int = 24000, channels: int = 1) -> str:
+    """将 PCM s16le 原始字节转为 WAV 文件的 base64 编码"""
+    buf = io.BytesIO()
+    sample_width = 2  # 16-bit
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(channels)
+        wf.setsampwidth(sample_width)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm)
+    return b64.b64encode(buf.getvalue()).decode("ascii")
+
+
+# ============================================================================
+# LiveAct 分段提交 helper（Path B 内嵌）
+# ============================================================================
+
+async def _submit_liveact_segment(
+    *,
+    pcm: bytes,
+    seg_index: int,
+    seg_total: int,
+    agent_name: str,
+    agent_def: Dict[str, Any],
+    round_index: int,
+    message_id: str,
+    stream_queue: Optional[asyncio.Queue],
+) -> None:
     """
-    if not avatar_drive:
-        logger.info(
-            "[tts] 舞台未打开，跳过 OAC 同步 TTS | agent=%s",
-            agent_def.get("name"),
-        )
-        return False
-    engine = (agent_def.get("avatar_engine") or "live2d").strip().lower()
-    if engine != "liteavatar":
-        return False
-    ready = bool(
-        agent_def.get("tts_model")
-        and agent_def.get("tts_base_url")
-        and agent_def.get("tts_api_key")
+    将单段 PCM 提交给 LiveAct GPU 服务，轮询直到满足 liveact_play_threshold 配置的播放条件。
+    """
+    from src.config import CHAT_SERVER_URL, INTERNAL_SERVICE_TOKEN
+
+    dh_id = agent_def.get("digital_human_id", "").strip()
+    preview_url = (agent_def.get("preview_url") or agent_def.get("previewUrl") or "").strip()
+    fps = int(agent_def.get("liveact_fps") or 20)
+    main_prompt = (agent_def.get("liveact_main_prompt") or "一个人在说话").strip()
+    prompt_json = (agent_def.get("liveact_prompt_json") or "").strip()
+    stream_audio = str(agent_def.get("liveact_stream_audio", "true")).lower() in ("true", "1")
+    sample_rate = 24000
+
+    # ★ 诊断：推送到前端 log
+    await emit_process(
+        phase="liveact",
+        content=f"段 {seg_index + 1}/{seg_total} 就绪 · dh_id={dh_id[:16] if dh_id else '无'} · preview={'有' if preview_url else '无'}",
+        agent_name=agent_name, round_index=round_index,
     )
-    if not ready:
-        logger.info(
-            "[tts] LiteAvatar 但 TTS 未配齐，跳过 OAC 注入 | agent=%s",
-            agent_def.get("name"),
+
+    # ★ preview_url 兜底：agent_def 缺失时从 Java API 拉取
+    if dh_id and not preview_url:
+        try:
+            logger.info("[liveact] %s preview_url 缺失，从 Java API 拉取 | dh_id=%s", agent_name, dh_id)
+            chat_srv = CHAT_SERVER_URL.rstrip("/")
+            _ah: dict = {}
+            if INTERNAL_SERVICE_TOKEN:
+                _ah["Authorization"] = f"Bearer {INTERNAL_SERVICE_TOKEN}"
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                _resp = await client.get(f"{chat_srv}/api/digital-humans/{dh_id}", headers=_ah)
+                _resp.raise_for_status()
+                _result = _resp.json()
+                _data = (_result.get("data") or _result) if isinstance(_result, dict) else {}
+                preview_url = (_data.get("previewUrl") or _data.get("preview_url") or "").strip()
+            logger.info("[liveact] %s API 拉取 preview_url: %s", agent_name, "有" if preview_url else "无")
+        except Exception as _e:
+            logger.error("[liveact] %s preview_url API 拉取失败: %s", agent_name, _e)
+
+    if not dh_id or not preview_url:
+        logger.warning("[liveact] %s 段 %d/%d 缺少 digital_human_id 或 preview_url，跳过",
+                       agent_name, seg_index + 1, seg_total)
+        await emit_process(
+            phase="liveact",
+            content=f"段 {seg_index + 1}/{seg_total} 跳过 · 缺少 dh_id 或 preview_url",
+            level="warn", agent_name=agent_name, round_index=round_index,
         )
-    return ready
+        return
+
+    wav_b64 = _wav_base64_from_pcm(pcm, sample_rate)
+
+    chat_server = CHAT_SERVER_URL.rstrip("/")
+    auth_headers = {}
+    if INTERNAL_SERVICE_TOKEN:
+        auth_headers["Authorization"] = f"Bearer {INTERNAL_SERVICE_TOKEN}"
+    auth_headers["Content-Type"] = "application/json"
+
+    body = {
+        "image_url": preview_url,
+        "audio_base64": wav_b64,
+        "fps": fps,
+        "main_prompt": main_prompt,
+        "prompt_json": prompt_json,
+        "stream_with_audio": "true" if stream_audio else "false",
+    }
+
+    start_url = f"{chat_server}/api/digital-humans/{dh_id}/liveact/start-stream"
+    task_id = ""
+    logger.info(
+        "[liveact:api] %s ▶ 提交 GPU 任务: dh_id=%s, fps=%d, pcm=%d字节, audio_b64=%d字符, prompt=%s",
+        agent_name, dh_id, fps, len(pcm), len(wav_b64), main_prompt[:50],
+    )
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(start_url, json=body, headers=auth_headers)
+            resp.raise_for_status()
+            result = resp.json()
+            data = result.get("data", result)
+            task_id = str(data.get("task_id", ""))
+            # ★ 检查 status：GPU 过载时 Java 返回 status=error 且 task_id 为空
+            _status = str(data.get("status", "")).lower()
+            if _status == "error":
+                _msg = data.get("message", "GPU 繁忙")
+                logger.warning("[liveact] %s 段 %d/%d GPU 返回错误: %s",
+                               agent_name, seg_index + 1, seg_total, _msg)
+                await emit_process(
+                    phase="liveact",
+                    content=f"段 {seg_index + 1}/{seg_total} GPU 繁忙 · 跳过",
+                    agent_name=agent_name, round_index=round_index, level="warn",
+                    extra={"liveact_stage": "gpu_busy", "segment": seg_index + 1},
+                )
+                return
+    except Exception as e:
+        logger.error("[liveact] %s 段 %d/%d start-stream 失败: %s",
+                     agent_name, seg_index + 1, seg_total, e)
+        return
+
+    if not task_id:
+        logger.error("[liveact] %s 段 %d/%d start-stream 未返回 task_id",
+                     agent_name, seg_index + 1, seg_total)
+        return
+
+    logger.info("[liveact] %s 段 %d/%d 已提交 · task_id=%s",
+                agent_name, seg_index + 1, seg_total, task_id)
+
+    # ★ 推送提交状态到前端（照片右侧展示"生成中"进度条）
+    await emit_process(
+        phase="liveact",
+        content=f"段 {seg_index + 1}/{seg_total} 已提交 · task={task_id[:12]}…",
+        agent_name=agent_name, round_index=round_index,
+        extra={"liveact_stage": "submitted", "segment": seg_index + 1,
+               "task_id": task_id, "generated_chunks": 0, "total_chunks": 0},
+    )
+
+    # ★ 从数字人配置读取播放阈值（0=全部生成后播放，>0=生成该百分比后播放）
+    play_threshold = int(agent_def.get("liveact_play_threshold") or 0)
+    logger.info("[liveact] %s 段 %d/%d 播放阈值=%d%%",
+                agent_name, seg_index + 1, seg_total, play_threshold)
+
+    # ── 轮询状态 ──
+    # GPU 每 chunk 约 8 秒，首次等 6s 避免空转，之后每 4s 轮一次
+    status_url = f"{chat_server}/api/digital-humans/{dh_id}/liveact/task-status/{task_id}"
+    max_poll_secs = 120
+    first_wait = 6.0
+    poll_interval = 4.0
+    elapsed = 0.0
+    stream_pushed = False
+    _last_progress_emit = 0.0  # 节流：最多每 3s 推送一次进度
+
+    logger.info(
+        "[liveact:api] %s 🔄 开始轮询 task=%s, threshold=%d%%, max=%ds, first_wait=%ds, interval=%ds",
+        agent_name, task_id, play_threshold, max_poll_secs, int(first_wait), int(poll_interval),
+    )
+
+    # 首次等待 6s，让 GPU 有时间生成第一个 chunk
+    await asyncio.sleep(first_wait)
+    elapsed = first_wait
+
+    while elapsed < max_poll_secs:
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.get(status_url, headers=auth_headers)
+                resp.raise_for_status()
+                result = resp.json()
+                data = result.get("data", result)
+        except Exception as e:
+            _err_msg = str(e)
+            # ★ 404 / 400 表示任务不存在（GPU 拒绝或任务已过期），立即退出
+            _is_404 = any(s in _err_msg for s in ("404", "not_found", "不存在", "400"))
+            if _is_404:
+                logger.warning("[liveact] %s 段 %d/%d 任务不存在(404)，放弃轮询: %s",
+                               agent_name, seg_index + 1, seg_total, _err_msg)
+                break
+            logger.warning("[liveact] %s 段 %d/%d 轮询失败: %s",
+                           agent_name, seg_index + 1, seg_total, e)
+            await asyncio.sleep(poll_interval)
+            elapsed += poll_interval
+            continue
+
+        generated = int(data.get("generated_chunks") or 0)
+        total = data.get("total_chunks")
+        is_done = bool(data.get("is_done", False))
+        stream_ready = bool(data.get("stream_ready", False))
+
+        total_num = int(total) if total is not None else 0
+
+        logger.debug(
+            "[liveact:api] %s 段 %d/%d 轮询 · gen=%d total=%s done=%s ready=%s elapsed=%.1fs",
+            agent_name, seg_index + 1, seg_total, generated,
+            total_num if total_num else "?", is_done, stream_ready, elapsed,
+        )
+
+        # ★ 节流推送进度（间隔 >= 3s 或首次拿到 total_chunks）
+        if elapsed - _last_progress_emit >= 3.0 or (total_num > 0 and _last_progress_emit < 0.1):
+            _last_progress_emit = elapsed
+            await emit_process(
+                phase="liveact",
+                content=f"段 {seg_index + 1}/{seg_total} · {generated}{'/' + str(total_num) if total_num else ''} 帧 · {elapsed:.0f}s",
+                agent_name=agent_name, round_index=round_index,
+                extra={"liveact_stage": "submitted", "segment": seg_index + 1,
+                       "generated_chunks": generated, "total_chunks": total_num},
+            )
+
+        # ★ 规则：从 liveact_play_threshold 配置读取播放时机
+        #   0 或未设置 → 等 is_done（全部生成后再播）
+        #   >0 → generated >= ceil(total * threshold / 100) 时推送
+        should_stream = False
+        if play_threshold <= 0:
+            should_stream = is_done
+        elif total_num > 0 and generated >= max(1, int(total_num * play_threshold / 100 + 0.5)):
+            should_stream = True
+
+        if not stream_pushed and should_stream:
+            stream_pushed = True
+            logger.info(
+                "[liveact:api] 🎬 %s 段 %d/%d 推流: should_stream=%s stream_ready=%s gen=%d/%s",
+                agent_name, seg_index + 1, seg_total, should_stream, stream_ready, generated,
+                total_num if total_num else "?",
+            )
+            if stream_ready and stream_queue:
+                proxy_url = f"/api/digital-humans/{dh_id}/liveact/stream/{task_id}/live.m3u8"
+                await stream_queue.put({
+                    "agent_name": agent_name,
+                    "type": "liveact_stream",
+                    "stream_url": proxy_url,
+                    "round": round_index,
+                    "message_id": message_id,
+                    "segment_index": seg_index,
+                    "segment_total": seg_total,
+                    "generated_chunks": generated,
+                    "total_chunks": total_num,
+                })
+                await emit_process(
+                    phase="liveact",
+                    content=f"视频流就绪 · 段 {seg_index + 1}/{seg_total} · {generated}/{total_num} 帧",
+                    agent_name=agent_name, round_index=round_index,
+                    extra={"liveact_stage": "streaming", "segment": seg_index + 1,
+                           "generated_chunks": generated, "total_chunks": total_num},
+                )
+
+        if is_done:
+            logger.info("[liveact] %s 段 %d/%d 生成完成 · %d 帧",
+                        agent_name, seg_index + 1, seg_total, generated)
+            if stream_queue and stream_pushed:
+                await stream_queue.put({
+                    "agent_name": agent_name,
+                    "type": "liveact_stream_done",
+                    "round": round_index,
+                    "message_id": message_id,
+                    "segment_index": seg_index,
+                    "segment_total": seg_total,
+                    "generated_chunks": generated,
+                })
+            return
+
+        await asyncio.sleep(poll_interval)
+        elapsed += poll_interval
+
+    logger.warning("[liveact] %s 段 %d/%d 轮询超时 (%ds)",
+                   agent_name, seg_index + 1, seg_total, max_poll_secs)
+    await emit_process(
+        phase="liveact",
+        content=f"段 {seg_index + 1}/{seg_total} 超时 · >{max_poll_secs}s 放弃等待",
+        agent_name=agent_name, round_index=round_index,
+        level="warn",
+        extra={"liveact_stage": "timeout", "segment": seg_index + 1,
+               "generated_chunks": stream_pushed and generated or 0, "total_chunks": total_num},
+    )
 
 
-async def _publish_sync_reply_with_tts(
+# ============================================================================
+# LiveAct 本地模式：根据 PCM 时长调 Java 拼合本地 TS 视频
+# ============================================================================
+
+async def _submit_liveact_local_segment(
+    *,
+    pcm: bytes,
+    seg_index: int,
+    seg_total: int,
+    agent_name: str,
+    agent_def: Dict[str, Any],
+    round_index: int,
+    message_id: str,
+    stream_queue: Optional[asyncio.Queue],
+) -> None:
+    """
+    本地模式：根据 PCM 音频时长，调用 Java build-local-segment 接口，
+    用本地缓存的 TS 分片循环拼合视频，推 liveact_stream 事件到前端。
+    """
+    from src.config import CHAT_SERVER_URL, INTERNAL_SERVICE_TOKEN
+
+    dh_id = agent_def.get("digital_human_id", "").strip()
+    if not dh_id:
+        logger.warning("[liveact:local] %s 段 %d/%d 缺少 digital_human_id，跳过",
+                       agent_name, seg_index + 1, seg_total)
+        return
+
+    fps = int(agent_def.get("liveact_fps") or 20)
+    sample_rate = 24000
+
+    # 计算 PCM 时长（秒）：16bit mono PCM
+    pcm_len = len(pcm)
+    duration_sec = pcm_len / (sample_rate * 2)  # 2 bytes per sample, 1 channel
+
+    segment_id = f"seg_{round_index}_{seg_index}"
+    logger.info("[liveact:local] %s 段 %d/%d · dh_id=%s · pcm=%d字节 · duration=%.2fs · seg_id=%s",
+                agent_name, seg_index + 1, seg_total, dh_id, pcm_len, duration_sec, segment_id)
+
+    await emit_process(
+        phase="liveact",
+        content=f"段 {seg_index + 1}/{seg_total} 本地拼合 · {duration_sec:.1f}s · seg={segment_id}",
+        agent_name=agent_name, round_index=round_index,
+        extra={"liveact_stage": "submitted", "segment": seg_index + 1},
+    )
+
+    chat_server = CHAT_SERVER_URL.rstrip("/")
+    auth_headers = {}
+    if INTERNAL_SERVICE_TOKEN:
+        auth_headers["Authorization"] = f"Bearer {INTERNAL_SERVICE_TOKEN}"
+    auth_headers["Content-Type"] = "application/json"
+
+    body = {
+        "duration_sec": duration_sec,
+        "fps": fps,
+        "segment_id": segment_id,
+    }
+
+    build_url = f"{chat_server}/api/digital-humans/{dh_id}/liveact/build-local-segment"
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(build_url, json=body, headers=auth_headers)
+            resp.raise_for_status()
+            result = resp.json()
+            data = (result.get("data") or result) if isinstance(result, dict) else {}
+            stream_url = data.get("stream_url", "")
+            ts_count = data.get("ts_count", 0)
+    except Exception as e:
+        logger.error("[liveact:local] %s 段 %d/%d build-local-segment 失败: %s",
+                     agent_name, seg_index + 1, seg_total, e)
+        await emit_process(
+            phase="liveact",
+            content=f"段 {seg_index + 1}/{seg_total} 本地拼合失败: {str(e)[:120]}",
+            agent_name=agent_name, round_index=round_index,
+            level="warn",
+            extra={"liveact_stage": "error", "segment": seg_index + 1},
+        )
+        return
+
+    if not stream_url:
+        logger.error("[liveact:local] %s 段 %d/%d 未返回 stream_url",
+                     agent_name, seg_index + 1, seg_total)
+        return
+
+    logger.info("[liveact:local] %s 段 %d/%d 本地视频就绪 · %d ts · url=%s",
+                agent_name, seg_index + 1, seg_total, ts_count, stream_url)
+
+    # 推送 liveact_stream 事件，前端播放该视频（配合 TTS 音频）
+    if stream_queue:
+        await stream_queue.put({
+            "agent_name": agent_name,
+            "type": "liveact_stream",
+            "stream_url": stream_url,
+            "generated": ts_count,
+            "total": ts_count,
+            "round": round_index,
+            "message_id": message_id,
+        })
+
+    await emit_process(
+        phase="liveact",
+        content=f"段 {seg_index + 1}/{seg_total} 本地视频就绪 · {ts_count} ts · {duration_sec:.1f}s",
+        agent_name=agent_name, round_index=round_index,
+        extra={"liveact_stage": "streaming", "segment": seg_index + 1,
+               "generated_chunks": ts_count, "total_chunks": ts_count},
+    )
+
+
+# ============================================================================
+# Path B 流式 TTS（唯一的 TTS 路径，含 LiveAct 内嵌）
+# ============================================================================
+
+async def _publish_stream_tts(
     *,
     agent_name: str,
     agent_def: Dict[str, Any],
@@ -1438,108 +1883,71 @@ async def _publish_sync_reply_with_tts(
     round_index: int,
     message_id: str,
     stream_queue: Optional[asyncio.Queue],
-    avatar_drive: bool = True,
+    liveact_enabled: bool = False,
+    liveact_mode: str = "api",
 ) -> None:
     """
-    缓冲 LLM 全文 → 按句 TTS → 推送 sync_reply。
+    流式 TTS：使用 TtsDispatcher 逐段合成并 SSE 推送。
 
-    音画分离（方案一）：
-    - 声音始终由浏览器播报（browser_playback=True），避免 WebRTC 音轨卡顿；
-    - avatar_drive 时不下发前注入，而是 defer_oac_inject：前端先注入口型，
-      等到 display 报 lip-ready 后再开播，避免口型落后于声音。
+    LLM 完整文本 → Dispatcher 内部切分、入队、Worker 串行消费 → 逐段 tts_segment SSE 事件。
+    前端收到后顺序入播放队列，保证字幕与语音严格同步。
+
+    LiveAct 模式（api）：
+      - tts_segment 不含音频（视频流自带音轨）
+      - 每段 PCM 提交 LiveAct GPU 服务 → 轮询至 generated>=total/2 → 推 liveact_stream
+
+    LiveAct 模式（local）：
+      - tts_segment 含音频（视频无音轨，前端分开播放）
+      - 每段 PCM 调 Java build-local-segment → 推 liveact_stream
     """
-    from src.services.tts_service import synthesize_tts_segmented, pcm_to_base64
+    from src.services.tts_dispatcher import build_tts_dispatcher
 
-    speaker = (agent_def.get("tts_speaker") or agent_def.get("tts_model_speaker") or "").strip()
-    if not speaker:
-        raise RuntimeError(f"{agent_name} 未配置 TTS Speaker，无法同步合成语音")
-
-    await emit_process(
-        phase="tts",
-        content=f"开始分段 TTS · speaker={speaker} · {len(full_text)} 字",
-        agent_name=agent_name,
-        round_index=round_index,
-    )
-
-    avatar_name = (agent_def.get("liteavatar_name") or "").strip() or None
-
-    async def _on_segment(index, total, seg_text, pcm_seg, sample_rate, is_last):
-        # 只报进度：不再边合成边注入，避免口型超前于浏览器播音
-        await emit_process(
-            phase="tts",
-            content=f"TTS 段 {index + 1}/{total} · {len(seg_text)} 字 · pcm={len(pcm_seg)}",
-            agent_name=agent_name,
-            round_index=round_index,
-        )
-
-    pcm, sample_rate, segments = await synthesize_tts_segmented(
-        full_text,
-        model=agent_def.get("tts_model", ""),
-        base_url=agent_def.get("tts_base_url", ""),
-        api_key=agent_def.get("tts_api_key", ""),
-        speaker=speaker,
-        provider=agent_def.get("tts_provider", "openai"),
-        on_segment=_on_segment,
-    )
-    audio_b64 = pcm_to_base64(pcm)
-    await emit_process(
-        phase="tts",
-        content=f"TTS 完成 · {len(segments)} 段 · pcm={len(pcm)} · {sample_rate}Hz",
-        agent_name=agent_name,
-        round_index=round_index,
-    )
-
-    # 音画对齐：服务端不再提前注入。口型由前端在播音前注入，
-    # 避免「口型已经唱到一半，浏览器才从头放 PCM」导致语音超前。
-    defer_oac_inject = bool(avatar_drive)
-    if defer_oac_inject:
+    _on_tts_done = None
+    if liveact_enabled:
         logger.info(
-            "[tts] 延迟 OAC 注入到前端开播前 | agent=%s, avatar=%s, segs=%d, pcm_len=%d",
-            agent_name, avatar_name, len(segments), len(pcm),
+            "[liveact:tts] %s LiveAct 启用, mode=%s, 将%s",
+            agent_name, liveact_mode,
+            "逐段本地拼合视频" if liveact_mode == "local" else "提交 GPU 实时生成"
         )
-        await emit_process(
-            phase="oac",
-            content=f"口型待前端对齐注入 · avatar={avatar_name or 'default'}",
-            agent_name=agent_name,
-            round_index=round_index,
-        )
-    else:
-        logger.info("[tts] 舞台关闭，跳过 OAC 注入 | agent=%s", agent_name)
-        await emit_process(
-            phase="oac",
-            content="舞台未打开，跳过 OAC（前端播报）",
-            level="info",
-            agent_name=agent_name,
-            round_index=round_index,
-        )
+        if liveact_mode == "local":
+            async def _on_segment_done(pcm: bytes, idx: int, tot: int):
+                await _submit_liveact_local_segment(
+                    pcm=pcm, seg_index=idx, seg_total=tot,
+                    agent_name=agent_name, agent_def=agent_def,
+                    round_index=round_index, message_id=message_id,
+                    stream_queue=stream_queue,
+                )
+        else:
+            async def _on_segment_done(pcm: bytes, idx: int, tot: int):
+                await _submit_liveact_segment(
+                    pcm=pcm, seg_index=idx, seg_total=tot,
+                    agent_name=agent_name, agent_def=agent_def,
+                    round_index=round_index, message_id=message_id,
+                    stream_queue=stream_queue,
+                )
+        _on_tts_done = _on_segment_done
 
-    if stream_queue:
-        await stream_queue.put({
-            "agent_name": agent_name,
-            "type": "sync_reply",
-            "content": full_text,
-            "round": round_index,
-            "message_id": message_id,
-            "audio_base64": audio_b64,
-            "sample_rate": sample_rate,
-            "audio_format": "pcm_s16le",
-            "avatar_engine": "liteavatar",
-            "liteavatar_name": avatar_name or "",
-            "avatar_drive": avatar_drive,
-            "oac_injected": False,
-            # 方案一：声音浏览器播；口型由前端在播前注入并对齐
-            "browser_playback": True,
-            "playback_fallback": True,
-            "defer_oac_inject": defer_oac_inject,
-            "wait_lip_ready": defer_oac_inject,
-            "audio_delay_ms": 0,
-        })
-        await stream_queue.put({
-            "agent_name": agent_name,
-            "type": "done",
-            "round": round_index,
-            "message_id": message_id,
-        })
+    dispatcher = build_tts_dispatcher(
+        agent_name=agent_name,
+        agent_def=agent_def,
+        stream_queue=stream_queue,
+        emit_process=emit_process,
+        liveact_enabled=liveact_enabled,
+        liveact_mode=liveact_mode,
+        on_segment_tts_done=_on_tts_done,
+    )
+    if not dispatcher.is_configured():
+        logger.warning("[tts-stream] %s 未配置 TTS，跳过流式合成", agent_name)
+        if stream_queue:
+            await stream_queue.put({
+                "agent_name": agent_name,
+                "type": "done",
+                "round": round_index,
+                "message_id": message_id,
+            })
+        return
+
+    await dispatcher.dispatch(full_text, round_index=round_index, message_id=message_id)
 
 
 # ============================================================================
@@ -1899,29 +2307,6 @@ async def agent_node(state: GroupChatState) -> Dict[str, Any]:
             llm_base_url = agent_def.get("llm_base_url", "")
             llm_api_key = agent_def.get("llm_api_key", "")
             llm_provider = agent_def.get("llm_provider", "")
-            sync_tts_mode = _needs_sync_tts(
-                agent_def,
-                avatar_drive=bool(state.get("avatar_drive", False)),
-            )
-
-            if sync_tts_mode and stream_queue:
-                await stream_queue.put({
-                    "agent_name": agent_name,
-                    "type": "tts_pending",
-                    "content": "",
-                    "round": round_index,
-                    "message_id": message_id,
-                })
-                await emit_process(
-                    phase="tts",
-                    content="等待 LLM 全文完成后合成语音…",
-                    agent_name=agent_name,
-                    round_index=round_index,
-                )
-                logger.info(
-                    "Agent 节点：%s 启用 LiteAvatar 同步 TTS（avatar_drive=True）",
-                    agent_name,
-                )
 
             last_error = None
             for attempt in range(2):
@@ -1937,7 +2322,12 @@ async def agent_node(state: GroupChatState) -> Dict[str, Any]:
                     ):
                         if text:
                             full_content_parts.append(text)
-                            if stream_queue and not sync_tts_mode:
+                            if stream_queue:
+                                _chunk_n = len(full_content_parts)
+                                logger.info(
+                                    "[TRACE-CHUNK] PUSH chunk #%d | agent=%s | content=%r",
+                                    _chunk_n, agent_name, text,
+                                )
                                 await stream_queue.put({
                                     "agent_name": agent_name,
                                     "content": text,
@@ -1966,32 +2356,40 @@ async def agent_node(state: GroupChatState) -> Dict[str, Any]:
                     raise
 
             full_text = "".join(full_content_parts)
+
+            # ★ 重写节点：将 LLM 输出转为 TTS 可播报格式（移除动作/emoji/markdown，补标点）
+            agent_nickname = agent_def.get("nickname") or agent_name
+            raw_text = full_text
+            full_text = _rewrite_for_tts(full_text, agent_nickname)
+
+            logger.info("[llm] %s LLM 完成 | raw=%d字 | tts重写后=%d字 | raw[0:100]: %s",
+                        agent_name, len(raw_text), len(full_text), raw_text[:100])
             await emit_process(
                 phase="llm",
-                content=f"LLM 完成 · {len(full_text)} 字",
+                content=f"LLM 完成 · {len(full_text)} 字（原始 {len(raw_text)} 字）",
                 agent_name=agent_name,
                 round_index=round_index,
             )
 
-            if sync_tts_mode:
-                if not full_text.strip():
-                    raise RuntimeError(f"{agent_name} LLM 返回空文本，无法 TTS")
-                await _publish_sync_reply_with_tts(
-                    agent_name=agent_name,
-                    agent_def=agent_def,
-                    full_text=full_text,
-                    round_index=round_index,
-                    message_id=message_id,
-                    stream_queue=stream_queue,
-                    avatar_drive=bool(state.get("avatar_drive", False)),
-                )
-            elif stream_queue:
-                await stream_queue.put({
-                    "agent_name": agent_name,
-                    "type": "done",
-                    "round": round_index,
-                    "message_id": message_id,
-                })
+            # ★ 统一走 Path B 流式 TTS（LiveAct 内嵌为回调）
+            liveact = _is_liveact_agent(agent_def) and bool(state.get("avatar_drive", False))
+            liveact_mode = state.get("liveact_mode") or "api"
+            logger.info(
+                "[liveact] %s 准备 TTS: liveact=%s, mode=%s, dh_id=%s, fps=%s",
+                agent_name, liveact, liveact_mode,
+                agent_def.get("digital_human_id", ""),
+                agent_def.get("liveact_fps", "20"),
+            )
+            await _publish_stream_tts(
+                agent_name=agent_name,
+                agent_def=agent_def,
+                full_text=full_text,
+                round_index=round_index,
+                message_id=message_id,
+                stream_queue=stream_queue,
+                liveact_enabled=liveact,
+                liveact_mode=liveact_mode,
+            )
 
             logger.info(
                 "Agent 节点：%s 回复完成 —— 长度=%d 字符，轮次=%d, message_id=%s",

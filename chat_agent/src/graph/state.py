@@ -41,6 +41,9 @@ class GroupChatState(TypedDict):
     # avatar_drive: 前端是否打开数字人舞台；True 时 LiteAvatar 走 OAC 口型注入
     avatar_drive: bool
 
+    # liveact_mode: LiveAct 生成模式 — "api"(实时GPU) 或 "local"(本地TS拼合)
+    liveact_mode: str
+
     # history_messages: 最近 K 轮历史消息原文，按时间正序排列
     history_messages: list[dict]
 

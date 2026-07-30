@@ -47,6 +47,13 @@ class StreamingJSONLResponse:
                 # 只在事件未预设 chunk_seq 时自动添加
                 if "chunk_seq" not in event:
                     event["chunk_seq"] = chunk_seq
+                evt_type = event.get("type", "?")
+                evt_content = event.get("content", "")
+                logger.info(
+                    "[TRACE-CHUNK] JSONL #%d | type=%s | agent=%s | content=%r",
+                    chunk_seq, evt_type, event.get("agent_name", "?"),
+                    evt_content[:40] if evt_type == "chunk" else "-",
+                )
                 json_str = json.dumps(event, ensure_ascii=False)
                 yield (json_str + "\n").encode("utf-8")
             except (TypeError, ValueError) as e:
