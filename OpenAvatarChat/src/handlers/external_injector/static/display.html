@@ -104,6 +104,7 @@
       const lightsBtn = document.getElementById('lightsBtn');
       const params = new URLSearchParams(location.search);
       const embedded = params.get('embedded') === '1';
+      const digitalHumanId = (params.get('dh') || 'default').trim();
       if (embedded) {
         document.documentElement.classList.add('embedded');
       }
@@ -286,6 +287,40 @@
         }
       }
 
+      function buildWebRtcId() {
+        const safe = digitalHumanId.replace(/[^A-Za-z0-9_-]/g, '_') || 'default';
+        const rand = Math.random().toString(36).substring(2, 10);
+        return 'dh__' + safe + '__' + rand;
+      }
+
+      async function bindSession(sessionId) {
+        if (!digitalHumanId || digitalHumanId === 'default') return;
+        try {
+          const res = await fetch('/control/avatar/bind-session', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              digital_human_id: digitalHumanId,
+              session_id: sessionId,
+            }),
+          });
+          if (!res.ok) {
+            const text = await res.text().catch(() => '');
+            console.warn('bind-session failed', res.status, text);
+            setStatus('会话绑定失败（' + res.status + '），口型注入可能不可用', true);
+            return;
+          }
+          const body = await res.json().catch(() => ({}));
+          if (body && body.ok === false) {
+            console.warn('bind-session rejected', body);
+            setStatus(body.message || '会话绑定被拒绝', true);
+          }
+        } catch (e) {
+          console.warn('bind-session failed', e);
+          setStatus('会话绑定异常，口型注入可能不可用', true);
+        }
+      }
+
       async function connect() {
         setStatus('连接中…');
         const rtcConfig = await loadRtcConfig();
@@ -325,7 +360,7 @@
           }
         });
 
-        const webrtcId = Math.random().toString(36).substring(2, 10);
+        const webrtcId = buildWebRtcId();
         pc.onicecandidate = ({ candidate }) => {
           if (!candidate) return;
           webrtcOffer({
@@ -343,9 +378,20 @@
           webrtc_id: webrtcId,
         });
         if (answer?.status === 'failed') {
-          throw new Error(answer.meta?.error || 'WebRTC offer rejected');
+          const err = answer.meta?.error || 'WebRTC offer rejected';
+          if (err === 'concurrency_limit_reached') {
+            throw new Error('并发连接已满（最多 2 路）。请关闭其他窗口的数字人画面，或下线多余实例后再试');
+          }
+          if (/No available lite avatar worker|无空闲|无可用/i.test(String(err))) {
+            throw new Error('没有空闲的数字人 worker（通常因其他窗口占用）。请关闭另一窗口数字人画面后刷新重试');
+          }
+          if (/未上线/i.test(String(err))) {
+            throw new Error(String(err));
+          }
+          throw new Error(err);
         }
         await pc.setRemoteDescription(answer);
+        await bindSession(webrtcId);
       }
 
       function cleanup() {

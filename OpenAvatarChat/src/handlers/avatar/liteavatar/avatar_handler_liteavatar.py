@@ -77,11 +77,64 @@ class HandlerTts2Face(HandlerBase, ABC):
 
         assert self.lite_avatar_worker_manager is not None
 
-        worker = self.lite_avatar_worker_manager.start_worker()
+        session_id = session_context.session_info.session_id
+        preferred_index = None
+        inst = None
+        dh_token = None
+        try:
+            from handlers.external_injector.avatar_instance_registry import (
+                get_instance_fuzzy,
+                parse_dh_from_session_id,
+            )
+            dh_token = parse_dh_from_session_id(session_id)
+            inst = get_instance_fuzzy(dh_token) if dh_token else None
+            if inst is not None and inst.warm_worker_index is not None:
+                preferred_index = inst.warm_worker_index
+        except Exception as e:
+            logger.warning("LiteAvatar resolve instance for warm worker failed: {}", e)
+
+        # 关键：先 recruit → 再 switch 形象 → 最后 START。
+        # 若先 START 再 switch，Mac CPU 上会长时间黑屏，且 switch 失败被吞掉后 WebRTC 仍“已连接”。
+        strict = preferred_index is not None
+        worker, worker_index = self.lite_avatar_worker_manager.recruit_idle_worker(
+            preferred_index=preferred_index,
+            strict_preferred=strict,
+        )
+        if worker is None and strict:
+            # 预热 worker 正忙：回退任意 idle，仍保证能建连
+            logger.warning(
+                "warm worker[{}] busy, fallback to any idle worker. session={}",
+                preferred_index, session_id,
+            )
+            worker, worker_index = self.lite_avatar_worker_manager.recruit_idle_worker(
+                preferred_index=None,
+                strict_preferred=False,
+            )
         if worker is None:
             raise Exception("No available lite avatar worker")
 
-        context = HandlerTts2FaceContext("session", worker, self.shared_state)
+        try:
+            from handlers.avatar.liteavatar.avatar_switch import switch_worker_avatar
+            from handlers.external_injector.avatar_instance_registry import bind_session
+
+            if inst is not None and inst.avatar_name:
+                switch_worker_avatar(worker, inst.avatar_name)
+                bind_session(inst.digital_human_id, session_id)
+                logger.info(
+                    "LiteAvatar session bound: dh={} avatar={} session={} worker_index={} warm_idx={}",
+                    inst.digital_human_id, inst.avatar_name, session_id, worker_index, preferred_index,
+                )
+            elif dh_token:
+                raise RuntimeError(
+                    f"数字人未上线(dh={dh_token})，请先在数字人管理页上线后再打开展示页"
+                )
+
+            self.lite_avatar_worker_manager.begin_session(worker)
+        except Exception:
+            self.lite_avatar_worker_manager.abort_recruit(worker)
+            raise
+
+        context = HandlerTts2FaceContext(session_id, worker, self.shared_state)
         context.output_data_definitions = self.output_data_definitions
         return context
 
@@ -162,6 +215,11 @@ class HandlerTts2Face(HandlerBase, ABC):
     def destroy_context(self, context: HandlerContext):
         if isinstance(context, HandlerTts2FaceContext):
             logger.info("destroy context with session id: {}", context.session_id)
+            try:
+                from handlers.external_injector.avatar_instance_registry import unbind_session
+                unbind_session(context.session_id)
+            except Exception as e:
+                logger.warning("LiteAvatar unbind_session skipped: {}", e)
             context.clear()
 
     def on_signal(self, context: HandlerContext, signal: ChatSignal):

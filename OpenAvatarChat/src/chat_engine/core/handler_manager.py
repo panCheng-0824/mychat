@@ -30,7 +30,7 @@ class HandlerManager:
         self.handler_registries: Dict[str, HandlerRegistry] = {}
         # [handler_name, handler_config]
         self.handler_configs: Dict[str, Dict] = {}
-        self.concurrent_limit = 1
+        self.concurrent_limit = 5
         self.search_path = []
 
         self.engine_ref = weakref.ref(engine)

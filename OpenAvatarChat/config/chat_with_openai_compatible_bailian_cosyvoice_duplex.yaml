@@ -16,7 +16,7 @@ default:
 
   chat_engine:
     model_root: "models"
-    concurrent_limit: 2
+    concurrent_limit: 5
     handler_search_path:
       - "src/handlers"
     handler_configs:

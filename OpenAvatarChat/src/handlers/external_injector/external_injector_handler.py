@@ -68,18 +68,34 @@ class ExternalInjectorContext(HandlerContext):
 
 def inject_pcm_to_session(
     *,
-    session_id: Optional[str],
     pcm_bytes: bytes,
     sample_rate: int,
+    session_id: Optional[str] = None,
     text: str = "",
     finish: bool = True,
+    digital_human_id: Optional[str] = None,
+    avatar_name: Optional[str] = None,
 ) -> bool:
-    """将 16-bit PCM 注入指定会话的 AVATAR_AUDIO 流。"""
-    ctx = resolve_inject_context(session_id)
+    """将 16-bit PCM 注入指定会话的 AVATAR_AUDIO 流。优先按 digital_human_id 路由。"""
+    target_session = session_id
+    try:
+        from handlers.external_injector.avatar_instance_registry import (
+            resolve_session_id_for_inject,
+        )
+        target_session = resolve_session_id_for_inject(
+            digital_human_id=digital_human_id,
+            session_id=session_id,
+            avatar_name=avatar_name,
+        ) or session_id
+    except Exception as e:
+        logger.warning("resolve_session_id_for_inject failed: {}", e)
+
+    ctx = resolve_inject_context(target_session)
     if ctx is None:
         logger.warning(
-            "ExternalInjector: 无可用会话，跳过注入 session_id={} status={}",
-            session_id,
+            "ExternalInjector: 无可用会话，跳过注入 dh={} session_id={} status={}",
+            digital_human_id,
+            target_session,
             inject_status(),
         )
         return False
@@ -112,7 +128,8 @@ def inject_pcm_to_session(
         )
         return False
     logger.info(
-        "ExternalInjector: 已注入音频 session={}, samples={}, sr={}, finish={}",
+        "ExternalInjector: 已注入音频 dh={} session={}, samples={}, sr={}, finish={}",
+        digital_human_id,
         ctx.session_id,
         samples.shape[-1],
         sample_rate,
@@ -149,6 +166,19 @@ class ExternalInjectorHandler(HandlerBase):
         ctx.audio_definition = definition
 
         register_context(ctx.session_id, ctx)
+        try:
+            from handlers.external_injector.avatar_instance_registry import (
+                bind_session,
+                get_instance_fuzzy,
+                parse_dh_from_session_id,
+            )
+            dh_token = parse_dh_from_session_id(ctx.session_id)
+            if dh_token:
+                inst = get_instance_fuzzy(dh_token)
+                if inst is not None:
+                    bind_session(inst.digital_human_id, ctx.session_id)
+        except Exception as e:
+            logger.warning("ExternalInjector bind_session skipped: {}", e)
         logger.info(
             "ExternalInjector 会话已注册: {} | {}",
             ctx.session_id,
@@ -178,4 +208,9 @@ class ExternalInjectorHandler(HandlerBase):
     def destroy_context(self, context: HandlerContext):
         context = cast(ExternalInjectorContext, context)
         unregister_context(context.session_id)
+        try:
+            from handlers.external_injector.avatar_instance_registry import unbind_session
+            unbind_session(context.session_id)
+        except Exception as e:
+            logger.warning("ExternalInjector unbind_session skipped: {}", e)
         logger.info("ExternalInjector 会话已注销: {}", context.session_id)

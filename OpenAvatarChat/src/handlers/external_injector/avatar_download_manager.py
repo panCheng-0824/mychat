@@ -53,15 +53,22 @@ def get_job(avatar_name: str) -> Optional[DownloadJob]:
 
 
 def get_active_avatar() -> Optional[str]:
-    with _lock:
-        return _active_avatar
+    """兼容旧接口：返回任一已上线实例的 avatar_name。"""
+    try:
+        from handlers.external_injector.avatar_instance_registry import get_active_avatars
+        avatars = get_active_avatars()
+        return avatars[0] if avatars else None
+    except Exception:
+        with _lock:
+            return _active_avatar
 
 
 def set_active_avatar(avatar_name: Optional[str]) -> None:
+    """兼容旧接口：不再维护全局单槽，请改用实例表 register/unregister。"""
     global _active_avatar
     with _lock:
         _active_avatar = avatar_name
-    logger.info("Active avatar set to: {}", avatar_name)
+    logger.info("Active avatar (legacy) set to: {} — prefer avatar_instance_registry", avatar_name)
 
 
 def job_to_dict(job: DownloadJob) -> dict:
