@@ -78,8 +78,7 @@ OpenAvatarChat/uv.lock
 # ---------- 其它本地目录 ----------
 virtual_streamer/
 PythonProject/
-# 小潼数字人素材：仅上传封面图，视频文件过大不入库
-小潼/*.mov
+# 小潼数字人素材
 小潼/.DS_Store
 *.pcm
 .lock/

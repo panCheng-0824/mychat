@@ -105,7 +105,6 @@ mychat/
 不入库的本地产物（见 `.gitignore`）：
 
 - `OpenAvatarChat/venv`、`models/`、`resource/avatar/*`、LiteAvatar `weights/`（需本机下载）
-- `小潼/*.mov`（推介视频约 93MB，过大不入库；封面图已纳入版本管理）
 - `virtual_streamer/`（实验目录）
 
 ## 快速开始（macOS）
